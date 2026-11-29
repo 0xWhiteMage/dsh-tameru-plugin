@@ -24,6 +24,14 @@ function opensGroup(pattern: string, at: number): boolean {
   return backslashes % 2 === 0
 }
 
+/** A brace quantifier that can match a group more than once: `{n,m}` repeats when `m` is open or `> 1`, `{n}` when `n > 1`. `{0,1}` and `{1}` are single-use, like `?`. */
+function repeatsByBrace(pattern: string, i: number): boolean {
+  const match = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(i))
+  if (!match) return false
+  const min = Number(match[1])
+  return match[2] === undefined ? min > 1 : match[2] === '' || Number(match[2]) > 1
+}
+
 export function riskyPattern(pattern: string): boolean {
   if (/\\[1-9k]/.test(pattern) || /\(\?<?[=!]/.test(pattern)) return true
   const stack: Array<{ repeated: boolean; alternation: boolean }> = []
@@ -48,7 +56,7 @@ export function riskyPattern(pattern: string): boolean {
       const inner = cur
       cur = stack.pop() ?? { repeated: false, alternation: false }
       const next = pattern[i + 1]
-      const repeats = next === '+' || next === '*' || (next === '{' && BRACE_REPEAT.test(pattern.slice(i + 1)))
+      const repeats = next === '+' || next === '*' || (next === '{' && repeatsByBrace(pattern, i + 1))
       if (repeats && (inner.repeated || inner.alternation)) return true
       if (repeats || inner.repeated) cur.repeated = true
       if (inner.alternation) cur.alternation = true
