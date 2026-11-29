@@ -83,7 +83,12 @@ export function riskyPattern(pattern: string): boolean {
       const prev = pattern[i - 1]!
       if (opensGroup(pattern, i - 1)) continue
       if ((prev === '?' || prev === '+' || prev === '*') && !escaped(pattern, i - 1)) continue
-      if (prev === '}' && /\{\d+(?:,\d*)?\}$/.test(pattern.slice(0, i))) continue
+      if (prev === '}' && !escaped(pattern, i - 1)) {
+        // `}` closes a `{n,m}` quantifier only when the matching `{` is unescaped — `a{0,1}?` is lazy,
+        // `a\{0,1}?` is a `?` on a literal `}`
+        const brace = /\{\d+(?:,\d*)?\}$/.exec(pattern.slice(0, i))
+        if (brace && !escaped(pattern, brace.index)) continue
+      }
       // an optional part makes a group's iterations variable-length too (`(a?b?)+` partitions one string
       // exponentially many ways), and a run of them stalls one match even without a group (`a?a?a?a?b`)
       cur.repeated = true

@@ -40,7 +40,9 @@ test('riskyPattern refuses a long run of optional parts, which partitions a line
   for (const risky of ['a?a?a?a?b', 'a{0,1}a{0,1}a{0,1}a{0,1}b', '(a?a?a?a?){0,1}x', 'colou?r?s?x?',
     // `?` on an escaped or literal character is a real optional, not a lazy modifier: `(\}?\}?)+` partitions a run
     // of `}`s exponentially and `\??\??\??\??\??\??\??\??x` spreads one `?` run over eight optional slots
-    '(\\}?\\}?)+x', '(\\??\\??)+x', '(a}?b}?)+x', '\\??\\??\\??\\??\\??\\??\\??\\??x']) assert.equal(riskyPattern(risky), true, risky)
+    '(\\}?\\}?)+x', '(\\??\\??)+x', '(a}?b}?)+x', '\\??\\??\\??\\??\\??\\??\\??\\??x',
+    // an escaped `{` leaves `{0,1}` literal, so the `?` after its `}` is a real optional, not a lazy modifier
+    'a\\{0,1}?b\\{0,1}?c\\{0,1}?d\\{0,1}?e', '(a\\{0,1}?b\\{0,1}?)+x']) assert.equal(riskyPattern(risky), true, risky)
   // a lazy `?` is a modifier, not another optional; three or fewer optional parts stay cheap
   for (const fine of ['a?a?a?b', 'a{0,1}bc{0,1}', 'https?://colou?r', 'a??b??c??d', 'a{0,1}?b']) assert.equal(riskyPattern(fine), false, fine)
 })
