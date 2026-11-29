@@ -216,7 +216,8 @@ export function queryPartsFor(messages: Array<{ seq: number; message: Message }>
   for (let i = resultIndex + 1; i < messages.length; i++) {
     const message = messages[i]?.message
     if (message?.role !== 'assistant') continue
-    const content = contentBlocks(message) ?? []
+    const content = contentBlocks(message)
+    if (content === undefined) continue
     parts.after = {
       text: content.filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text as string).join('\n').slice(0, PART_CHARS),
       calls: content.filter(b => b.type === 'tool-call').slice(0, 8).map(boundedCall),
