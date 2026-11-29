@@ -72,6 +72,8 @@ export const TOO_LARGE_CHARS = 8_000_000
 export const MAX_ENGINE_CHARS = TOO_LARGE_CHARS
 /** The worker's request-line cap (vendor/run_worker.py `MAX_REQUEST_BYTES`): a request over it is never answered. */
 export const MAX_REQUEST_BYTES = 16 * 1024 * 1024
+/** Bounded safe replacement for a screened result whose extract cannot fit the host's final application checks. */
+export const SCREENED_WITHHELD = '[§] (flagged block withheld)'
 /** The `id`/`op` envelope and newline a serialized request travels inside. */
 const WIRE_OVERHEAD_BYTES = 1024
 /** True when the request's serialized line cannot reach the engine: it counts as `too_large` without a call. */
@@ -524,26 +526,34 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
         pass.ready?.delete(dKey)
         return
       }
-      const newText = shortenedText(candidate.text, result.text, candidate.origin, result.dropped)
-      if (pass.trigger && codePointLength(newText) > pass.trigger.cutChars) {
-        note('longer_than_stock_cut')
-        pass.observe?.({ kind: 'decline', key, reason: 'longer_than_stock_cut', event: eventType })
-        pass.declined?.add(key)
-        pass.ready?.delete(dKey)
-        return
-      }
-      const replacement: Message = { ...candidate.message, content: [{ type: 'text', text: newText }] }
       const beforeTokens = tokensOf.get(candidate.seq) ?? meter.estimateMessage(candidate.message)
-      const afterTokens = meter.estimateMessage(replacement)
-      if (afterTokens >= beforeTokens) {
-        // the Harness's own meter prices the message with its header: the one check that cannot be made in the worker
-        note('not_enough_tokens')
-        pass.observe?.({ kind: 'decline', key, reason: 'not_enough_tokens', event: eventType })
+      let chosen: { newText: string; replacement: Message; afterTokens: number } | undefined
+      let declineReason: 'longer_than_stock_cut' | 'not_enough_tokens' = 'not_enough_tokens'
+      const extracts = result.screened ? [result.text, SCREENED_WITHHELD] : [result.text]
+      for (const extract of extracts) {
+        const newText = shortenedText(candidate.text, extract, candidate.origin, result.dropped)
+        if (pass.trigger && codePointLength(newText) > pass.trigger.cutChars) {
+          declineReason = 'longer_than_stock_cut'
+          continue
+        }
+        const replacement: Message = { ...candidate.message, content: [{ type: 'text', text: newText }] }
+        const afterTokens = meter.estimateMessage(replacement)
+        if (afterTokens >= beforeTokens) {
+          // the Harness's own meter prices the message with its header: the one check that cannot be made in the worker
+          declineReason = 'not_enough_tokens'
+          continue
+        }
+        chosen = { newText, replacement, afterTokens }
+        break
+      }
+      if (!chosen) {
+        note(declineReason)
+        pass.observe?.({ kind: 'decline', key, reason: declineReason, event: eventType })
         pass.declined?.add(key)
         pass.ready?.delete(dKey)
         return
       }
-      planned.push({ candidate, replacement, newText, beforeTokens, afterTokens })
+      planned.push({ candidate, replacement: chosen.replacement, newText: chosen.newText, beforeTokens, afterTokens: chosen.afterTokens })
       keys.set(candidate.seq, dKey)
     })()
   }
