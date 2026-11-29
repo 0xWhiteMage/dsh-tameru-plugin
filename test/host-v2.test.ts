@@ -296,6 +296,14 @@ test('the pieces: the call, the turn after it, the last and the first real user 
   assert.equal(parts.firstUser, 'Find why checkout fails.')
 })
 
+test('a malformed assistant row does not hide the valid turn after a result', () => {
+  const malformed = { seq: 0, message: { role: 'assistant', content: [null] as never } }
+  const messages = [user('q'), call('bash', { command: 'ls' }), result(), malformed, call('read', { path: 'x' }, 'c2')]
+  const parts = queryPartsFor(messages, 2, 'c1')
+  assert.equal(parts.after?.text, 'let me look')
+  assert.deepEqual(parts.after?.calls, [{ name: 'read', arguments: { path: 'x' } }])
+})
+
 test('the pieces are bounded: long strings, wide objects, deep objects and many calls', () => {
   let deep: unknown = 'leaf'
   for (let i = 0; i < 50; i++) deep = { a: deep }

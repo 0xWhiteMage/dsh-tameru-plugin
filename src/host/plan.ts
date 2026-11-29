@@ -32,6 +32,7 @@ import {
   RESTORED_PREFIX,
   alreadyShortened,
   buildQuery,
+  contentBlocks,
   hasSpillNotice,
   queryPartsFor,
   textOnly,
@@ -125,14 +126,16 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
   for (const [index, entry] of entries.entries()) {
     if (entry.event.type !== 'tool/result') continue
     const { message } = entry
-    const chars = measureContent(message.content as Array<{ type: string; text?: string }>)
+    const blocks = contentBlocks(message)
+    if (blocks === undefined) continue // malformed runtime state is left exactly as it is
+    const chars = measureContent(blocks)
     const item: PlannedItem = { seq: entry.seq, index, event: entry.event, message, origin: entry.seq, text: textOnly(message), chars, stockAction: chars > config.thresholdChars ? 'cut' : 'keep' }
     items.push(item)
     if (item.stockAction !== 'cut') continue
     // a result the engine cannot analyse (`too_large`) plans to the header with its read-original reference, not a stub
     const stubContent = chars > TOO_LARGE_CHARS
       ? [{ type: 'text', text: tooLargeText(item.text ?? '', entry.seq) }]
-      : pruneContent(message.content as Array<{ type: string; text?: string }>, config)
+      : pruneContent(blocks, config)
     if (stubContent === null) continue // chars > threshold makes a stub exist, but a missed one would leave the cut uncovered
     item.stubContent = stubContent
     item.stubTokens = meter.estimateMessage({ ...message, content: stubContent as Message['content'] })

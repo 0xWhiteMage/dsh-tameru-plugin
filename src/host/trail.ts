@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { TRAIL_NOTE_PREFIX, showHidden, textOnly, type Message } from './messages.ts'
+import { TRAIL_NOTE_PREFIX, contentBlocks, showHidden, textOnly, type Message } from './messages.ts'
 import type { SessionLike } from './shorten.ts'
 
 /**
@@ -56,7 +56,7 @@ function parseArgs(raw: unknown): Record<string, unknown> {
 /** Fold the facts of one message into a trail. */
 export function noteMessage(trail: Trail, message: Message, calls: Map<string, { name: string; failed?: boolean }>): void {
   if (message.role === 'assistant') {
-    for (const block of message.content ?? []) {
+    for (const block of contentBlocks(message) ?? []) {
       if (block.type !== 'tool-call' || typeof block.id !== 'string') continue
       const name = String(block.name ?? '')
       const args = parseArgs(block.arguments)
@@ -90,7 +90,7 @@ function markFailures(trail: Trail, messages: Message[]): void {
   const commandOf = new Map<string, string>()
   for (const message of messages) {
     if (message.role === 'assistant') {
-      for (const block of message.content ?? []) {
+      for (const block of contentBlocks(message) ?? []) {
         const args = block.type === 'tool-call' ? parseArgs(block.arguments) : {}
         if (block.type === 'tool-call' && typeof block.id === 'string' && typeof args.command === 'string') commandOf.set(block.id, safeLine(args.command.replace(/^[ \t\r\n]+/, '').split('\n')[0] ?? ''))
       }
