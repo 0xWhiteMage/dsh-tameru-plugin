@@ -13,8 +13,10 @@ const OPEN_REPEAT = /^\{\d+,\}/
 
 /**
  * True for a regular expression the search will not run: one that can backtrack catastrophically (a back-reference, a look-around,
- * a repeated group that holds a repeat or an alternation) or that has more than three unbounded repeats. The pattern comes from the
- * model and the search runs inside the Harness, so the check is conservative; a refused pattern can be written as a literal.
+ * a repeated group that holds a repeat or an alternation), that has more than three unbounded repeats, or that has more than three
+ * optional parts (`a?a?a?a?b` partitions a run of `a`s polynomially in the line's length, and the deadline cannot interrupt one
+ * `test`). The pattern comes from the model and the search runs inside the Harness, so the check is conservative; a refused
+ * pattern can be written as a literal.
  */
 /** True when `pattern[at]` is an unescaped `(` — an odd run of backslashes in front of it escapes it instead. */
 function opensGroup(pattern: string, at: number): boolean {
@@ -32,11 +34,17 @@ function repeatsByBrace(pattern: string, i: number): boolean {
   return match[2] === undefined ? min > 1 : match[2] === '' || Number(match[2]) > 1
 }
 
+/** A brace quantifier that makes its atom optional, `{0,1}`: it partitions input the way `?` does. */
+function optionalByBrace(pattern: string, i: number): boolean {
+  return pattern.startsWith('{0,1}', i)
+}
+
 export function riskyPattern(pattern: string): boolean {
   if (/\\[1-9k]/.test(pattern) || /\(\?<?[=!]/.test(pattern)) return true
   const stack: Array<{ repeated: boolean; alternation: boolean }> = []
   let cur = { repeated: false, alternation: false }
   let unbounded = 0
+  let optionals = 0
   let inClass = false
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]!
@@ -64,16 +72,22 @@ export function riskyPattern(pattern: string): boolean {
     else if (ch === '+' || ch === '*') {
       cur.repeated = true
       unbounded++
-    } else if (ch === '?' && !opensGroup(pattern, i - 1)) {
+    } else if (ch === '?') {
+      // `?` straight after an unescaped `(` is group syntax (`(?:`, `(?<name>`), not a quantifier, and a `?` straight
+      // after another quantifier is a lazy modifier (`a??`, `x+?`, `a{0,1}?`), not a second optional part
+      const prev = pattern[i - 1]!
+      if (opensGroup(pattern, i - 1) || prev === '?' || prev === '+' || prev === '*' || prev === '}') continue
       // an optional part makes a group's iterations variable-length too (`(a?b?)+` partitions one string
-      // exponentially many ways); `?` straight after an unescaped `(` is group syntax (`(?:`, `(?<name>`), not a quantifier
+      // exponentially many ways), and a run of them stalls one match even without a group (`a?a?a?a?b`)
       cur.repeated = true
+      optionals++
     } else if (ch === '{' && BRACE_REPEAT.test(pattern.slice(i))) {
       cur.repeated = true
       if (OPEN_REPEAT.test(pattern.slice(i))) unbounded++
+      else if (optionalByBrace(pattern, i)) optionals++
     }
   }
-  return unbounded > 3
+  return unbounded > 3 || optionals > 3
 }
 
 export type GrepResult = { ok: true; text: string; matches: number; shown: number } | { ok: false; reason: string }

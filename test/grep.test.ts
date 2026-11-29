@@ -30,9 +30,16 @@ const original = (w: any, ref: number): string => textOnly(w.session.eventAt(ref
 test('riskyPattern refuses a repeated group with an optional part and allows fixed-length repeats', () => {
   // `(a?b?)+` partitions one string exponentially many ways: a catastrophic-backtracking pattern the guard used to miss
   for (const risky of ['(a?b?)+x', '(a?)+x', '(colou?r)+', '(a\\d?)*y', '(a\\(?)*x', '((a?b?){0,1})*x']) assert.equal(riskyPattern(risky), true, risky)
-  // `?` straight after `(` is group syntax, not a quantifier; fixed-length groups, top-level optionals and
+  // `?` straight after `(` is group syntax, not a quantifier; fixed-length groups, a few top-level optionals and
   // single-use groups (`{0,1}`, `{1}` can match at most once) stay allowed
-  for (const fine of ['(?:abc)+def', 'https?://', 'a?b?c', '(foo|bar)', '(a?b?){0,1}', '(a+){1}x']) assert.equal(riskyPattern(fine), false, fine)
+  for (const fine of ['(?:abc)+def', 'https?://', 'a?b?c', '(foo|bar)', '(a?b?){0,1}', '(a+){1}x', 'a??b{0,1}?c']) assert.equal(riskyPattern(fine), false, fine)
+})
+
+test('riskyPattern refuses a long run of optional parts, which partitions a line polynomially in its length', () => {
+  // each `?` or `{0,1}` doubles the ways a run of matching characters splits, and the deadline cannot interrupt one `test`
+  for (const risky of ['a?a?a?a?b', 'a{0,1}a{0,1}a{0,1}a{0,1}b', '(a?a?a?a?){0,1}x', 'colou?r?s?x?']) assert.equal(riskyPattern(risky), true, risky)
+  // a lazy `?` is a modifier, not another optional; three or fewer optional parts stay cheap
+  for (const fine of ['a?a?a?b', 'a{0,1}bc{0,1}', 'https?://colou?r', 'a??b??c??d']) assert.equal(riskyPattern(fine), false, fine)
 })
 
 test('grep returns the matching lines of the original with their line numbers', { skip }, async () => {
