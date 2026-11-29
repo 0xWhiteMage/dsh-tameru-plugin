@@ -9,4 +9,4 @@ metadata and is not copied.
 from .compress_context import compress_context  # noqa: F401
 
 # Engine commit this directory matches (checked by scripts/check_vendored.py).
-VENDORED_FROM = "6ea331c2125e1da49abb7ac74d71ab4fc59d5fd1"  # Tameru 1.10.0 source (v1.10.0)
+VENDORED_FROM = "03e31e2d6eb09c4e3842e59e0a0e178456d00b4d"  # Tameru 1.10.0 source (v1.10.0)
