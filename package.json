@@ -38,6 +38,7 @@
     "LICENSE",
     "NOTICE",
     "THIRD_PARTY_NOTICES.md",
+    "docs/assets/",
     "docs/images/",
     "!**/__pycache__/**",
     "!**/*.pyc"
