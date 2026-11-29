@@ -3,7 +3,7 @@
 // move. The rules are docs/PLUGIN-UI.md in the engine repository, shared with the Hermes plugin. Every class is `tameru-*`.
 import { createPortal } from 'react-dom'
 import { Component, useCallback, useEffect, useRef, useState } from 'react'
-import { gaugeOf, groupsOf, emptyReasonKey, isBeta, readTab, sizeCells, statusOf, strengthOf, strengthPatch, writeTab, type Json, type StrengthId, type TabId } from './model.ts'
+import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, readTab, sizeCells, statusOf, strengthOf, strengthPatch, writeTab, type Json, type StrengthId, type TabId } from './model.ts'
 import { copy, type Copy } from './text.ts'
 import { Drawn, Fragment, Icon, Ring, Tip, focusables, h, useAnchor, useDismiss } from './ui.ts'
 
@@ -199,9 +199,11 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
   const [busy, setBusy] = useState(false)
   const [removed, setRemoved] = useState<string | null>(null)
   const undoTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const limit: number = state.limits.pins
-  const max: number = state.limits.pinChars
-  const full = state.pins.length >= limit
+  const pins = pinsOf(state)
+  const limits = (state.limits ?? {}) as Json
+  const limit: number | undefined = typeof limits.pins === 'number' ? limits.pins : undefined
+  const max: number | undefined = typeof limits.pinChars === 'number' ? limits.pinChars : undefined
+  const full = limit !== undefined && pins.length >= limit
   const add = async (value: string) => {
     if (!value.trim() || busy) return false
     setBusy(true)
@@ -223,14 +225,14 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
   }
   useEffect(() => { document.getElementById('tameru-pin-input')?.focus(); return () => clearTimeout(undoTimer.current) }, [])
   return h(Fragment, null,
-    state.pins.length === 0 ? h('div', { className: 'tameru-line' }, t.pinsEmpty) : state.pins.map((pin: string, i: number) =>
+    pins.length === 0 ? h('div', { className: 'tameru-line' }, t.pinsEmpty) : pins.map((pin: string, i: number) =>
       h('div', { className: 'tameru-pin', key: `${i}:${pin}` }, h('span', { title: pin }, pin), h(IconButton, { icon: 'trash', label: `${t.removed}: ${pin}`, tip: t.removed, onClick: () => void remove(i + 1, pin) }))),
     removed !== null ? h('div', { className: 'tameru-undo', role: 'status' }, t.removed, h('button', { type: 'button', onClick: () => { const value = removed; setRemoved(null); void add(value) } }, t.undo)) : null,
-    full ? h('div', { className: 'tameru-line' }, t.pinsLimit(state.pins.length, limit))
+    full ? h('div', { className: 'tameru-line' }, t.pinsLimit(pins.length, limit!))
       : h('div', { className: 'tameru-add' },
           h('input', { id: 'tameru-pin-input', type: 'text', value: text, maxLength: max, placeholder: t.pinPlaceholder, 'aria-label': t.pinPlaceholder, onChange: (e: any) => setText(e.target.value),
             onKeyDown: (e: any) => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) { e.preventDefault(); void submit() } } }),
-          text.length >= max * 0.8 ? h('span', { className: 'tameru-count' }, `${text.length}/${max}`) : null,
+          max !== undefined && text.length >= max * 0.8 ? h('span', { className: 'tameru-count' }, `${text.length}/${max}`) : null,
           h(IconButton, { icon: 'plus', label: t.pinPlaceholder, disabled: busy || !text.trim(), onClick: () => void submit() })),
     h('div', { className: 'tameru-line', style: { margin: '6px 8px 0' } }, t.pinsWarning))
 }
@@ -381,7 +383,7 @@ function Bar(props: Json) {
   const phrase = t.status(status)
   const gauge = gaugeOf(pressure, state)
   const { shortened, kept } = groupsOf(state)
-  const pinCount = live ? state!.pins.length : 0
+  const pinCount = live ? pinsOf(state).length : 0
   const viewed = viewing === null ? undefined : [...shortened, ...kept].find(item => item.ref === viewing)
   const tabs: TabId[] = ['results', 'pins']
 
@@ -392,7 +394,7 @@ function Bar(props: Json) {
     : null
 
   const results = !live ? null : (shortened.length === 0 && kept.length === 0)
-    ? h('div', { className: 'tameru-line' }, state!.gauge ? t.empty[emptyReasonKey(state!.chat.lastSkip, state!.gauge.tokens < state!.gauge.startsAt)] : t.gaugeReason(state!.gaugeUnavailable))
+    ? h('div', { className: 'tameru-line' }, state!.gauge ? t.empty[emptyReasonKey(state!.chat?.lastSkip, state!.gauge.tokens < state!.gauge.startsAt)] : t.gaugeReason(state!.gaugeUnavailable))
     : h(Fragment, null,
         shortened.length > 0 ? h('div', { className: 'tameru-cap' }, h('span', null), h('span', { className: 'cell' }, t.characters), h('span', { className: 'spacer' })) : null,
         [...shortened].reverse().map(item => h(Row, { key: item.ref, item, t, act, open: () => setViewing(item.ref) })),

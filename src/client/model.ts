@@ -47,6 +47,9 @@ export type Status = {
 /** The outputs the AI sees right now. A summary that replaced a result takes it out of every count and list. */
 export const liveItems = (state: Json): Json[] => (Array.isArray(state.items) ? state.items.filter((item: Json) => item.onSurface) : [])
 
+/** The chat's pinned lines, with the same tolerance as `liveItems`: an answer that holds no list of strings reads as empty. */
+export const pinsOf = (state: Json | null | undefined): string[] => (Array.isArray(state?.pins) ? state.pins.filter((pin: unknown): pin is string => typeof pin === 'string') : [])
+
 /** Shortened (including ones waiting for the next step) and held in full (kept, or restored for a few replies). The one definition behind every count. */
 export function groupsOf(state: Json | null): { shortened: Json[]; kept: Json[] } {
   const items = state?.live ? liveItems(state) : []

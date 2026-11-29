@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, readTab, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
+import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinsOf, readTab, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
 
 const state = (extra: Record<string, unknown> = {}) => ({
   live: true,
@@ -50,6 +50,16 @@ test('Off, Less, Normal and More map to the settings and back; anything else is 
   assert.equal(strengthOf({ shorten: true }), null, 'a missing gate is not read as Normal')
   assert.equal(strengthOf(eff({ policy: 'sometimes' })), null)
   assert.ok(0.55 < 0.7 && 0.7 < 0.85, 'more shortening means a lower gate')
+})
+
+test('a state answer without a usable pins list reads as empty, like a missing items list', () => {
+  assert.deepEqual(pinsOf(state({ pins: ['a', 'b'] }) as any), ['a', 'b'])
+  assert.deepEqual(pinsOf(state({}) as any), [])
+  assert.deepEqual(pinsOf(state({ pins: 'oops' }) as any), [])
+  assert.deepEqual(pinsOf(state({ pins: { 0: 'a' } }) as any), [])
+  assert.deepEqual(pinsOf(state({ pins: ['a', 5, null, 'b'] }) as any), ['a', 'b'], 'non-string entries are dropped')
+  assert.deepEqual(pinsOf(null), [])
+  assert.deepEqual(pinsOf(undefined), [])
 })
 
 test('one count behind everything: shortened and held in full are separate, and a replaced result is in neither', () => {
