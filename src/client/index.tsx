@@ -225,8 +225,8 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
   }
   useEffect(() => { document.getElementById('tameru-pin-input')?.focus(); return () => clearTimeout(undoTimer.current) }, [])
   return h(Fragment, null,
-    pins.length === 0 ? h('div', { className: 'tameru-line' }, t.pinsEmpty) : pins.map((pin: string, i: number) =>
-      h('div', { className: 'tameru-pin', key: `${i}:${pin}` }, h('span', { title: pin }, pin), h(IconButton, { icon: 'trash', label: `${t.removed}: ${pin}`, tip: t.removed, onClick: () => void remove(i + 1, pin) }))),
+    pins.length === 0 ? h('div', { className: 'tameru-line' }, t.pinsEmpty) : pins.map(({ text: pin, position }) =>
+      h('div', { className: 'tameru-pin', key: `${position}:${pin}` }, h('span', { title: pin }, pin), h(IconButton, { icon: 'trash', label: `${t.removed}: ${pin}`, tip: t.removed, onClick: () => void remove(position, pin) }))),
     removed !== null ? h('div', { className: 'tameru-undo', role: 'status' }, t.removed, h('button', { type: 'button', onClick: () => { const value = removed; setRemoved(null); void add(value) } }, t.undo)) : null,
     full ? h('div', { className: 'tameru-line' }, t.pinsLimit(pins.length, limit!))
       : h('div', { className: 'tameru-add' },

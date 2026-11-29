@@ -52,12 +52,13 @@ test('Off, Less, Normal and More map to the settings and back; anything else is 
   assert.ok(0.55 < 0.7 && 0.7 < 0.85, 'more shortening means a lower gate')
 })
 
-test('a state answer without a usable pins list reads as empty, like a missing items list', () => {
-  assert.deepEqual(pinsOf(state({ pins: ['a', 'b'] }) as any), ['a', 'b'])
+test('a state answer without a usable pins list reads as empty, and kept pins hold their server position', () => {
+  assert.deepEqual(pinsOf(state({ pins: ['a', 'b'] }) as any), [{ text: 'a', position: 1 }, { text: 'b', position: 2 }])
   assert.deepEqual(pinsOf(state({}) as any), [])
   assert.deepEqual(pinsOf(state({ pins: 'oops' }) as any), [])
   assert.deepEqual(pinsOf(state({ pins: { 0: 'a' } }) as any), [])
-  assert.deepEqual(pinsOf(state({ pins: ['a', 5, null, 'b'] }) as any), ['a', 'b'], 'non-string entries are dropped')
+  assert.deepEqual(pinsOf(state({ pins: ['a', 5, null, 'b'] }) as any), [{ text: 'a', position: 1 }, { text: 'b', position: 4 }],
+    'a dropped non-string entry does not shift the position unpin sends')
   assert.deepEqual(pinsOf(null), [])
   assert.deepEqual(pinsOf(undefined), [])
 })
