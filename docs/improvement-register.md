@@ -2,3 +2,4 @@
 
 R-0001 | malformed-content-blocks | Malformed runtime content blocks fail open across plan, query, labels and trail [PR #47]
 R-0002 | risky-optional-repeat | riskyPattern refuses a repeated group with an optional part (`(a?b?)+`) [PR #48]
+R-0003 | risky-sequential-optionals | riskyPattern refuses long runs of ?/{0,1} optionals that partition a line polynomially [PR #48]
