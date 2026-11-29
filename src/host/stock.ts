@@ -27,6 +27,9 @@ export function stockThreshold(input: StockInput): number | undefined {
   if (!Number.isInteger(reservedCompletionTokens) || reservedCompletionTokens < 0) return undefined
   const ratio = input.thresholdRatio ?? STOCK_THRESHOLD_RATIO
   const headroom = input.headroomTokens ?? STOCK_HEADROOM_TOKENS
+  // A backend-configured number that is not finite (NaN, Infinity) would poison the arithmetic below
+  // with NaN, and every comparison against the result silently fails — the same rejection as a bad window.
+  if (!Number.isFinite(ratio) || !Number.isFinite(headroom)) return undefined
   const pressureBudget = contextWindow - reservedCompletionTokens - headroom
   if (pressureBudget <= 0) return undefined
   return Math.floor(Math.min(contextWindow * ratio, pressureBudget))
@@ -47,7 +50,9 @@ export interface BackendLike {
 export function policyFor(backend: BackendLike | undefined, provider: string, model: string): { thresholdRatio?: number; headroomTokens?: number } {
   const config = backend?.config
   if (!config) return {}
-  const override = config.modelPolicies?.find(policy => policy.provider === provider && policy.model === model)
+  // `modelPolicies` reaches this as untyped config: a non-array or a non-object entry would throw, not fall back.
+  const policies = Array.isArray(config.modelPolicies) ? config.modelPolicies : []
+  const override = policies.find(policy => policy !== null && typeof policy === 'object' && policy.provider === provider && policy.model === model)
   const thresholdRatio = override?.thresholdRatio ?? config.thresholdRatio
   const headroomTokens = override?.headroomTokens ?? config.headroomTokens
   return {
