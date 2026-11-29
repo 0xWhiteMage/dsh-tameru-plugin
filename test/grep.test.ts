@@ -29,7 +29,7 @@ const original = (w: any, ref: number): string => textOnly(w.session.eventAt(ref
 
 test('riskyPattern refuses a repeated group with an optional part and allows fixed-length repeats', () => {
   // `(a?b?)+` partitions one string exponentially many ways: a catastrophic-backtracking pattern the guard used to miss
-  for (const risky of ['(a?b?)+x', '(a?)+x', '(colou?r)+', '(a\\d?)*y']) assert.equal(riskyPattern(risky), true, risky)
+  for (const risky of ['(a?b?)+x', '(a?)+x', '(colou?r)+', '(a\\d?)*y', '(a\\(?)*x']) assert.equal(riskyPattern(risky), true, risky)
   // `?` straight after `(` is group syntax, not a quantifier; fixed-length groups and top-level optionals stay allowed
   for (const fine of ['(?:abc)+def', 'https?://', 'a?b?c', '(foo|bar)']) assert.equal(riskyPattern(fine), false, fine)
 })

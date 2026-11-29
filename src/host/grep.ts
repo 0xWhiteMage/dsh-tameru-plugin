@@ -16,6 +16,14 @@ const OPEN_REPEAT = /^\{\d+,\}/
  * a repeated group that holds a repeat or an alternation) or that has more than three unbounded repeats. The pattern comes from the
  * model and the search runs inside the Harness, so the check is conservative; a refused pattern can be written as a literal.
  */
+/** True when `pattern[at]` is an unescaped `(` — an odd run of backslashes in front of it escapes it instead. */
+function opensGroup(pattern: string, at: number): boolean {
+  if (pattern[at] !== '(') return false
+  let backslashes = 0
+  for (let j = at - 1; j >= 0 && pattern[j] === '\\'; j--) backslashes++
+  return backslashes % 2 === 0
+}
+
 export function riskyPattern(pattern: string): boolean {
   if (/\\[1-9k]/.test(pattern) || /\(\?<?[=!]/.test(pattern)) return true
   const stack: Array<{ repeated: boolean; alternation: boolean }> = []
@@ -48,9 +56,9 @@ export function riskyPattern(pattern: string): boolean {
     else if (ch === '+' || ch === '*') {
       cur.repeated = true
       unbounded++
-    } else if (ch === '?' && pattern[i - 1] !== '(') {
+    } else if (ch === '?' && !opensGroup(pattern, i - 1)) {
       // an optional part makes a group's iterations variable-length too (`(a?b?)+` partitions one string
-      // exponentially many ways); `?` straight after `(` is group syntax (`(?:`, `(?<name>`), not a quantifier
+      // exponentially many ways); `?` straight after an unescaped `(` is group syntax (`(?:`, `(?<name>`), not a quantifier
       cur.repeated = true
     } else if (ch === '{' && BRACE_REPEAT.test(pattern.slice(i))) {
       cur.repeated = true
