@@ -244,7 +244,8 @@ test('a part of the Harness UI that exists but is not a component cannot blank t
 })
 
 test('when the bar itself throws, a plain name and a quiet line stand in and the render does not throw', () => {
-  const bar = renderBar({ primitives: {}, state: { ...liveState, items: 'not a list', pins: null } })
+  const corrupt = Object.create(liveState, { items: { get() { throw new Error('corrupt') } } })
+  const bar = renderBar({ primitives: {}, state: corrupt })
   assert.match(textOf(bar), /Tameru/)
   assert.match(textOf(bar), /Problem/)
 })
