@@ -79,11 +79,26 @@ export function showHidden(text: string, shown = false): string {
   return text.replace(new RegExp(shown ? HIDDEN : `${HIDDEN}|${SHOWN_OPEN}`, 'gu'), char => `${SHOWN_OPEN}U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}\u27e7`)
 }
 
+/**
+ * The content blocks of a message whose runtime shape matches the Harness contract, or `undefined` for malformed data.
+ * Session rows are typed at compile time only: a state row with a non-array `content`, or a null or typeless block,
+ * is left alone rather than read as a valid message.
+ */
+export function contentBlocks(message: Message): ContentBlock[] | undefined {
+  const content = (message as { content?: unknown }).content
+  if (!Array.isArray(content)) return undefined
+  for (const block of content) {
+    if (typeof block !== 'object' || block === null || typeof (block as ContentBlock).type !== 'string') return undefined
+  }
+  return content as ContentBlock[]
+}
+
 /** All text of a message, or `undefined` when it holds anything other than text blocks (an image or file is never rewritten). */
 export function textOnly(message: Message): string | undefined {
-  if (!Array.isArray(message.content) || message.content.length === 0) return undefined
+  const content = contentBlocks(message)
+  if (!content || content.length === 0) return undefined
   let text = ''
-  for (const block of message.content) {
+  for (const block of content) {
     if (block.type !== 'text' || typeof block.text !== 'string') return undefined
     text += block.text
   }
@@ -109,7 +124,7 @@ export function findToolCall(messages: Array<{ seq: number; message: Message }>,
   for (let i = resultIndex - 1; i >= 0; i--) {
     const entry = messages[i]
     if (!entry || entry.message.role !== 'assistant') continue
-    for (const block of entry.message.content ?? []) {
+    for (const block of contentBlocks(entry.message) ?? []) {
       if (block.type === 'tool-call' && block.id === callId) {
         const args = typeof block.arguments === 'string' ? block.arguments : JSON.stringify(block.arguments ?? '')
         return { name: String(block.name ?? ''), args }
@@ -195,13 +210,13 @@ export function queryPartsFor(messages: Array<{ seq: number; message: Message }>
   for (let i = resultIndex - 1; i >= 0 && parts.call === undefined; i--) {
     const message = messages[i]?.message
     if (message?.role !== 'assistant') continue
-    const block = (message.content ?? []).find(b => b.type === 'tool-call' && b.id === callId)
+    const block = (contentBlocks(message) ?? []).find(b => b.type === 'tool-call' && b.id === callId)
     if (block) parts.call = boundedCall(block)
   }
   for (let i = resultIndex + 1; i < messages.length; i++) {
     const message = messages[i]?.message
     if (message?.role !== 'assistant') continue
-    const content = message.content ?? []
+    const content = contentBlocks(message) ?? []
     parts.after = {
       text: content.filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text as string).join('\n').slice(0, PART_CHARS),
       calls: content.filter(b => b.type === 'tool-call').slice(0, 8).map(boundedCall),

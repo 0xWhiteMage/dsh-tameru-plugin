@@ -1,4 +1,4 @@
-import { KEPT_PREFIX, RESTORED_PREFIX, SHORTENED_PREFIX, STOCK_PRUNE_MARKER, textOnly, touchedByTameru } from './messages.ts'
+import { KEPT_PREFIX, RESTORED_PREFIX, SHORTENED_PREFIX, STOCK_PRUNE_MARKER, contentBlocks, textOnly, touchedByTameru } from './messages.ts'
 import { appendPricedReplacement, type MeterLike, type SessionLike } from './shorten.ts'
 import { safeLine } from './trail.ts'
 
@@ -43,7 +43,7 @@ export function callLabel(session: SessionLike, ref: number, callId: unknown): s
   for (let seq = ref - 1; seq >= Math.max(0, ref - LABEL_LOOKBACK); seq--) {
     const message = session.eventAt(seq)?.data.message
     if (message?.role !== 'assistant') continue
-    for (const block of message.content ?? []) {
+    for (const block of contentBlocks(message) ?? []) {
       if (block.type !== 'tool-call' || block.id !== callId) continue
       let args: Record<string, unknown> = {}
       try {

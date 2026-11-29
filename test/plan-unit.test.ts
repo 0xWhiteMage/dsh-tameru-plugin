@@ -103,6 +103,17 @@ test('a written pair lands as price event then replacement, adjacent', async () 
   assert.equal(outcome.applied[0]!.originalSeq, result.seq)
 })
 
+test('a malformed runtime content block is left alone instead of throwing in the plan pass', async () => {
+  const { ctx, events, result, session } = planWorld()
+  const message = events[result.seq]!.data.message!
+  message.content = [null, { type: 'text', text: output }] as never
+  const before = { seq: session.seq, nodes: [...session.surface.nodes], generation: session.surface.replaceGeneration }
+  const outcome = await planPass(ctx)
+  assert.deepEqual(outcome, { kind: 'skipped', reason: 'no_candidates' })
+  assert.deepEqual({ seq: session.seq, nodes: [...session.surface.nodes], generation: session.surface.replaceGeneration }, before)
+  assert.equal(events[result.seq]!.data.message, message)
+})
+
 test('the engine\'s negative_ev decision reason survives the wire', () => {
   const result = fromWireResult({ text: 'x', fail_open: true, decision: { accept: false, reason: 'negative_ev', basis: 'p*V<L' } })
   assert.equal(result?.decision?.reason, 'negative_ev')
