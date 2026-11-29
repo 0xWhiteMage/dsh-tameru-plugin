@@ -37,9 +37,12 @@ test('riskyPattern refuses a repeated group with an optional part and allows fix
 
 test('riskyPattern refuses a long run of optional parts, which partitions a line polynomially in its length', () => {
   // each `?` or `{0,1}` doubles the ways a run of matching characters splits, and the deadline cannot interrupt one `test`
-  for (const risky of ['a?a?a?a?b', 'a{0,1}a{0,1}a{0,1}a{0,1}b', '(a?a?a?a?){0,1}x', 'colou?r?s?x?']) assert.equal(riskyPattern(risky), true, risky)
+  for (const risky of ['a?a?a?a?b', 'a{0,1}a{0,1}a{0,1}a{0,1}b', '(a?a?a?a?){0,1}x', 'colou?r?s?x?',
+    // `?` on an escaped or literal character is a real optional, not a lazy modifier: `(\}?\}?)+` partitions a run
+    // of `}`s exponentially and `\??\??\??\??\??\??\??\??x` spreads one `?` run over eight optional slots
+    '(\\}?\\}?)+x', '(\\??\\??)+x', '(a}?b}?)+x', '\\??\\??\\??\\??\\??\\??\\??\\??x']) assert.equal(riskyPattern(risky), true, risky)
   // a lazy `?` is a modifier, not another optional; three or fewer optional parts stay cheap
-  for (const fine of ['a?a?a?b', 'a{0,1}bc{0,1}', 'https?://colou?r', 'a??b??c??d']) assert.equal(riskyPattern(fine), false, fine)
+  for (const fine of ['a?a?a?b', 'a{0,1}bc{0,1}', 'https?://colou?r', 'a??b??c??d', 'a{0,1}?b']) assert.equal(riskyPattern(fine), false, fine)
 })
 
 test('grep returns the matching lines of the original with their line numbers', { skip }, async () => {
