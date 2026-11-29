@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { refuseRequest } from '../src/host/api.ts'
 import { apply, inject, name } from '../src/host/index.ts'
 import { findPython } from '../src/host/python.ts'
-import { bigOutput, load, skip, world } from './helpers/harness.ts'
+import { bigOutput, load, nativeToolsPackage, skip, world } from './helpers/harness.ts'
 
 type Json = Record<string, any>
 
@@ -23,7 +23,7 @@ async function panel(options: { settings?: Json; steps?: number } = {}) {
   process.env.DSH_HOME = home
   const { LocalSubprocessRuntime } = await load('@deepseek-ai/dsh-subprocess-local')
   w.ctx.plugin(LocalSubprocessRuntime)
-  w.ctx.plugin(await load('@deepseek-ai/dsh-tool-executor-native'))
+  w.ctx.plugin(await load(nativeToolsPackage))
   w.ctx.provide('commands')
   w.ctx.set('commands', { register: () => {} })
   w.ctx.provide('llm')
