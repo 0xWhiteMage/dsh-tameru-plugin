@@ -23,11 +23,30 @@ test('the stock trigger is read the way the Harness backend computes it', () => 
   assert.equal(stockThreshold({ contextWindow: 200_000, reservedCompletionTokens: 0, thresholdRatio: 0.5 }), 100_000)
 })
 
+test('a non-finite backend ratio or headroom is rejected the way a bad window is', () => {
+  // Math.min over NaN is NaN: an unguarded NaN trigger turns every `tokens < trigger` false, so the
+  // pass would run at every step instead of failing open.
+  assert.equal(stockThreshold({ contextWindow: 128_000, reservedCompletionTokens: 8000, thresholdRatio: NaN }), undefined)
+  assert.equal(stockThreshold({ contextWindow: 128_000, reservedCompletionTokens: 8000, thresholdRatio: Infinity * -1 }), undefined)
+  assert.equal(stockThreshold({ contextWindow: 128_000, reservedCompletionTokens: 8000, headroomTokens: NaN }), undefined)
+  assert.equal(stockThreshold({ contextWindow: 128_000, reservedCompletionTokens: 8000 }), 54_464)
+})
+
 test('a per-model override in the backend wins over its global settings', () => {
   const backend = { config: { thresholdRatio: 0.8, headroomTokens: 65_536, modelPolicies: [{ provider: 'a', model: 'b', thresholdRatio: 0.5, headroomTokens: 1000 }] } }
   assert.deepEqual(policyFor(backend, 'a', 'b'), { thresholdRatio: 0.5, headroomTokens: 1000 })
   assert.deepEqual(policyFor(backend, 'x', 'y'), { thresholdRatio: 0.8, headroomTokens: 65_536 })
   assert.deepEqual(policyFor(undefined, 'x', 'y'), {})
+})
+
+test('a malformed modelPolicies config falls back instead of throwing', () => {
+  // The backend's config is untyped data at runtime: `modelPolicies` may be a non-array or hold non-object
+  // entries, where `.find` and `policy.provider` would throw up through the pressure computation.
+  const broken = { config: { thresholdRatio: 0.7, modelPolicies: 'per-model' as unknown as [] } }
+  assert.deepEqual(policyFor(broken, 'a', 'b'), { thresholdRatio: 0.7 })
+  const sparse = { config: { thresholdRatio: 0.7, modelPolicies: [null, { provider: 'a', model: 'b', thresholdRatio: 0.5 }] as [] } }
+  assert.deepEqual(policyFor(sparse, 'a', 'b'), { thresholdRatio: 0.5 })
+  assert.deepEqual(policyFor(sparse, 'x', 'y'), { thresholdRatio: 0.7 })
 })
 
 test('a backend another plugin has taken over is recognised, and a plain one is not', () => {
