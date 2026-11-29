@@ -18,12 +18,16 @@ const OPEN_REPEAT = /^\{\d+,\}/
  * `test`). The pattern comes from the model and the search runs inside the Harness, so the check is conservative; a refused
  * pattern can be written as a literal.
  */
-/** True when `pattern[at]` is an unescaped `(` — an odd run of backslashes in front of it escapes it instead. */
-function opensGroup(pattern: string, at: number): boolean {
-  if (pattern[at] !== '(') return false
+/** True when `pattern[at]` is escaped — an odd run of backslashes in front of it. */
+function escaped(pattern: string, at: number): boolean {
   let backslashes = 0
   for (let j = at - 1; j >= 0 && pattern[j] === '\\'; j--) backslashes++
-  return backslashes % 2 === 0
+  return backslashes % 2 === 1
+}
+
+/** True when `pattern[at]` is an unescaped `(`. */
+function opensGroup(pattern: string, at: number): boolean {
+  return pattern[at] === '(' && !escaped(pattern, at)
 }
 
 /** A brace quantifier that can match a group more than once: `{n,m}` repeats when `m` is open or `> 1`, `{n}` when `n > 1`. `{0,1}` and `{1}` are single-use, like `?`. */
@@ -74,9 +78,17 @@ export function riskyPattern(pattern: string): boolean {
       unbounded++
     } else if (ch === '?') {
       // `?` straight after an unescaped `(` is group syntax (`(?:`, `(?<name>`), not a quantifier, and a `?` straight
-      // after another quantifier is a lazy modifier (`a??`, `x+?`, `a{0,1}?`), not a second optional part
+      // after another quantifier is a lazy modifier (`a??`, `x+?`, `a{0,1}?`), not a second optional part — but only
+      // a real quantifier takes the modifier: `\??`, `\+?` and `a}?` are a `?` on an escaped or literal character
       const prev = pattern[i - 1]!
-      if (opensGroup(pattern, i - 1) || prev === '?' || prev === '+' || prev === '*' || prev === '}') continue
+      if (opensGroup(pattern, i - 1)) continue
+      if ((prev === '?' || prev === '+' || prev === '*') && !escaped(pattern, i - 1)) continue
+      if (prev === '}' && !escaped(pattern, i - 1)) {
+        // `}` closes a `{n,m}` quantifier only when the matching `{` is unescaped — `a{0,1}?` is lazy,
+        // `a\{0,1}?` is a `?` on a literal `}`
+        const brace = /\{\d+(?:,\d*)?\}$/.exec(pattern.slice(0, i))
+        if (brace && !escaped(pattern, brace.index)) continue
+      }
       // an optional part makes a group's iterations variable-length too (`(a?b?)+` partitions one string
       // exponentially many ways), and a run of them stalls one match even without a group (`a?a?a?a?b`)
       cur.repeated = true
