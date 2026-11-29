@@ -2,7 +2,7 @@
 
 ![Tameru (ためる): big tool outputs, kept small.](docs/assets/hero.png)
 
-[![Version 0.1.0](https://img.shields.io/badge/version-v0.1.0-blue.svg)](CHANGELOG.md) [![Tested on DeepSeek Harness 0.2.2-rc.5 and 0.2.3-alpha.2](https://img.shields.io/badge/Harness-0.2%2F0.3-8A2BE2.svg)](https://github.com/deepseek-ai/deepseek-harness) [![Tameru engine 1.10.0](https://img.shields.io/badge/engine-tameru_1.10.0-orange.svg)](https://github.com/0xWhiteMage/tameru-compaction-system) [![Apache 2.0 licence](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) [![Follow 0xWhiteMage on X](https://img.shields.io/badge/X-@0xWhiteMage-000000?logo=x&logoColor=white)](https://x.com/0xWhiteMage) [![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/0xwhitemage)
+[![Version 0.1.0](https://img.shields.io/badge/version-v0.1.0-blue.svg)](CHANGELOG.md) [![Tested on DeepSeek Harness 0.2.2-rc.5, 0.2.3-alpha.2 and 0.2.3-alpha.3](https://img.shields.io/badge/Harness-0.2%2F0.3-8A2BE2.svg)](https://github.com/deepseek-ai/deepseek-harness) [![Tameru engine 1.10.0](https://img.shields.io/badge/engine-tameru_1.10.0-orange.svg)](https://github.com/0xWhiteMage/tameru-compaction-system) [![Apache 2.0 licence](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) [![Follow 0xWhiteMage on X](https://img.shields.io/badge/X-@0xWhiteMage-000000?logo=x&logoColor=white)](https://x.com/0xWhiteMage) [![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/0xwhitemage)
 
 [Tameru](https://github.com/0xWhiteMage/tameru-compaction-system) for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): shortens bulky tool output before it fills the context, keeps every error, and lets you pin, keep and restore. Local, deterministic, no extra model calls.
 
@@ -12,7 +12,7 @@
 
 ## Install
 
-Requires DeepSeek Harness **0.2.2-rc.5** or **0.2.3-alpha.2** (the exact versions it is tested on; the Harness refuses other versions) and Python 3.10+ (bundled with the Harness).
+Requires DeepSeek Harness **0.2.2-rc.5**, **0.2.3-alpha.2** or **0.2.3-alpha.3** (the exact versions it is tested on; the Harness refuses other versions) and Python 3.10+ (bundled with the Harness).
 
 ```bash
 npm install -g "github:0xWhiteMage/dsh-tameru-plugin#v0.1.0"     # then enable it in the Harness's plugin settings
