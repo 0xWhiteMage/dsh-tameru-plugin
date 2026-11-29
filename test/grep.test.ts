@@ -27,6 +27,13 @@ async function shortenedChat() {
 
 const original = (w: any, ref: number): string => textOnly(w.session.eventAt(ref).data.message)!
 
+test('riskyPattern refuses a repeated group with an optional part and allows fixed-length repeats', () => {
+  // `(a?b?)+` partitions one string exponentially many ways: a catastrophic-backtracking pattern the guard used to miss
+  for (const risky of ['(a?b?)+x', '(a?)+x', '(colou?r)+', '(a\\d?)*y']) assert.equal(riskyPattern(risky), true, risky)
+  // `?` straight after `(` is group syntax, not a quantifier; fixed-length groups and top-level optionals stay allowed
+  for (const fine of ['(?:abc)+def', 'https?://', 'a?b?c', '(foo|bar)']) assert.equal(riskyPattern(fine), false, fine)
+})
+
 test('grep returns the matching lines of the original with their line numbers', { skip }, async () => {
   const { w, ref } = await shortenedChat()
   const lines = original(w, ref).split('\n')
@@ -57,11 +64,11 @@ test('grep reads only what Tameru shortened and refuses bad or dangerous pattern
   await assert.rejects(tool.execute({ reference: ref, grep: '' }, exec), /the pattern must be/)
   await assert.rejects(tool.execute({ reference: ref, grep: 'x'.repeat(121) }, exec), /the pattern must be/)
   await assert.rejects(tool.execute({ reference: ref, grep: '(' }, exec), /not a valid regular expression/)
-  for (const risky of ['(a+)+$', '(.*a){20}', '(?:a|aa)+b', '(x)\\1', '(?=a)a', 'a*b*c*d*e*f']) {
+  for (const risky of ['(a+)+$', '(.*a){20}', '(?:a|aa)+b', '(x)\\1', '(?=a)a', 'a*b*c*d*e*f', '(a?b?)+x', '(a?)+x', '(colou?r)+']) {
     await assert.rejects(tool.execute({ reference: ref, grep: risky }, exec), /can run very long/, risky)
     assert.equal(riskyPattern(risky), true)
   }
-  for (const fine of ['ERROR', 'step \\d+ completed', '^INFO .* nothing', 'a|b', '(foo|bar)', '[a-z]+\\.ts:\\d+']) assert.equal(riskyPattern(fine), false, fine)
+  for (const fine of ['ERROR', 'step \\d+ completed', '^INFO .* nothing', 'a|b', '(foo|bar)', '[a-z]+\\.ts:\\d+', '(?:abc)+def', 'https?://']) assert.equal(riskyPattern(fine), false, fine)
   // a literal is never a risk, whatever it looks like
   const literal = await tool.execute({ reference: ref, grep: '(a+)+$', literal: true }, exec)
   assert.match(literal, /\[0 matching lines/)

@@ -48,6 +48,10 @@ export function riskyPattern(pattern: string): boolean {
     else if (ch === '+' || ch === '*') {
       cur.repeated = true
       unbounded++
+    } else if (ch === '?' && pattern[i - 1] !== '(') {
+      // an optional part makes a group's iterations variable-length too (`(a?b?)+` partitions one string
+      // exponentially many ways); `?` straight after `(` is group syntax (`(?:`, `(?<name>`), not a quantifier
+      cur.repeated = true
     } else if (ch === '{' && BRACE_REPEAT.test(pattern.slice(i))) {
       cur.repeated = true
       if (OPEN_REPEAT.test(pattern.slice(i))) unbounded++

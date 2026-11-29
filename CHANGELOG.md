@@ -8,6 +8,7 @@
 - **CI now exercises the pinned Harness on pushes and pull requests**, downloads the private Harness artifact with `gh release download`, names the asset after the pin it expects, and cancels superseded pull-request runs.
 
 ### Fixed
+- **The grep pattern guard also refuses a repeated group with an optional part.** `riskyPattern` tracked `+`, `*` and `{n,m}` inside a group but not `?`, so `(a?b?)+x` — which partitions one line exponentially many ways and hangs the search — reached `new RegExp`. A `?` now marks the group's body variable-length (the `?` in `(?:`/`(?<name>` is group syntax, not a quantifier, so fixed-length repeats still pass).
 - **Malformed runtime message content fails open.** A state row whose `content` is not an array of typed block objects is ignored by the plan pass, query building, keep/restore labels and the Artifact Trail instead of throwing inside the host.
 - **Worker input hardening is aligned with the engine contract.** A newline-terminated request over the 16 MiB line cap is `too_large`, `min_savings_ratio >= 1` is rejected as `bad_min_savings_ratio`, and the decision vocabulary keeps the engine's `malformed` and `negative_ev` reasons.
 - **Plan and keep/restore writes are safer.** Each price event and replacement is written as one commit, a failed pair write leaves no orphan price event, unkeep restores the node's own text through the predecessor chain, and code-point boundaries are used where stock and the engine measure code points.
