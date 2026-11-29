@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { EngineClient, type WorkerProcess } from '../src/host/engine-client.ts'
+import { fromWireResult } from '../src/shared/protocol.ts'
 
 /** A scripted worker: `reply(request)` decides what comes back (a string line), or nothing to stay silent. */
 function fake(reply: (request: any, push: (line: string) => void) => void = () => {}): { process: WorkerProcess; killed: () => boolean; die: () => void; sent: any[] } {
@@ -291,4 +292,15 @@ test('an over-long reply fails the request in flight at once, open, counts as a 
   assert.equal(await client.compress({ text: 'again' }), undefined)
   assert.equal(w.sent.length, 1, 'the failure counted: the engine rests')
   await client.dispose()
+})
+
+
+test('schema 5 screened results survive wire decoding', () => {
+  const decoded = fromWireResult({
+    text: '[§] (flagged block withheld)', fail_open: false, original_tokens: 10, kept_tokens: 1,
+    tokens_saved_pct: 90, risk: 'high', confidence: 0, content_type: 'text', reasons: [], sanitized: false,
+    dropped: [], result_schema: 5, screened: true,
+  })
+  assert.equal(decoded?.screened, true)
+  assert.equal(decoded?.failOpen, false)
 })

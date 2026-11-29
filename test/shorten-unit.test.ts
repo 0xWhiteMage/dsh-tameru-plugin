@@ -201,6 +201,42 @@ test('an acceptable extract at the activation boundary writes a price event befo
   })
 })
 
+
+
+test('a screened decision applies its safe replacement at the host entry point', async () => {
+  const { ctx, events } = pass(async () => ({
+    ...extract, text: 'screened safe summary', screened: true,
+    decision: { accept: true, reason: 'screened', basis: '' },
+  }))
+  const outcome = await shortenPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  const text = events.at(-1)?.data.message?.content?.[0]?.text
+  assert.ok(typeof text === 'string' && text.includes('screened safe summary'))
+})
+
+test('a screened replacement that cannot shrink becomes bounded withholding', async () => {
+  const { ctx, events } = pass(async () => ({
+    ...extract, text: output, screened: true,
+    decision: { accept: true, reason: 'screened', basis: '' },
+  }))
+  const outcome = await shortenPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  const text = events.at(-1)?.data.message?.content?.[0]?.text
+  assert.ok(typeof text === 'string' && text.includes('[§] (flagged block withheld)'))
+  assert.ok(!text.includes(output.slice(0, 100)))
+})
+
+test('an ordinary accepted replacement that cannot shrink is still declined', async () => {
+  const { ctx, events, nodes } = pass(async () => ({
+    ...extract, text: output, screened: false,
+    decision: { accept: true, reason: 'ok', basis: '' },
+  }))
+  const outcome = await shortenPass(ctx)
+  assert.deepEqual(outcome, { kind: 'skipped', reason: 'no_candidates' })
+  assert.equal(events.length, 4)
+  assert.deepEqual(nodes, [0, 1, 2, 3])
+})
+
 test('hybrid: a row under the stock threshold in code points does not ride a cut\'s free pass', async () => {
   // '💥' is one code point but two UTF-16 units: 800 of them read as 1600 `text.length`, over
   // `thresholdChars` 1500, while the stock pruner (which measures code points) would never cut the row.

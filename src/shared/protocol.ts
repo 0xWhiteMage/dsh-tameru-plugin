@@ -89,6 +89,8 @@ export interface CompressResult {
   preset?: string
   /** Schema 3: fact lines the extract lost (0 when none or before schema 3). */
   factLinesDropped?: number
+  /** Schema 5: trust screening removed instruction-shaped content; `text` is bounded safe output, not the original. */
+  screened?: boolean
 }
 
 export interface WorkerVersion {
@@ -147,7 +149,7 @@ function queryPartsToWire(parts: QueryParts): Record<string, unknown> {
   return wire
 }
 
-const REASONS: readonly string[] = ['ok', 'fail_open', 'risk', 'lost_fingerprint', 'low_confidence', 'no_gain', 'sanitized', 'not_enough_tokens', 'negative_ev', 'malformed']
+const REASONS: readonly string[] = ['ok', 'screened', 'fail_open', 'risk', 'lost_fingerprint', 'low_confidence', 'no_gain', 'sanitized', 'not_enough_tokens', 'negative_ev', 'malformed']
 
 function fromWireDecision(value: unknown): Decision | undefined {
   if (typeof value !== 'object' || value === null) return undefined
@@ -188,6 +190,7 @@ export function fromWireResult(result: Record<string, unknown>): CompressResult 
     ...(typeof result.fact_lines_dropped === 'number' ? { factLinesDropped: result.fact_lines_dropped } : {}),
     ...(typeof result.result_schema === 'number' ? { resultSchema: result.result_schema } : {}),
     ...(typeof result.preset === 'string' ? { preset: result.preset } : {}),
+    ...(result.screened === true ? { screened: true } : {}),
   }
 }
 
