@@ -11,6 +11,11 @@ export const skip = harnessAvailable ? false : 'run `python scripts/extract_harn
 
 export const load = (pkg: string): Promise<any> => import(pathToFileURL(join(modules, pkg, 'lib', 'index.js')).href)
 
+/** The native tool executor was renamed to a composable registry in Harness 0.2.3-alpha.3. */
+export const nativeToolsPackage = existsSync(join(modules, '@deepseek-ai', 'dsh-tool-executor-native', 'lib', 'index.js'))
+  ? '@deepseek-ai/dsh-tool-executor-native'
+  : '@deepseek-ai/dsh-tool-registry-native'
+
 export interface Route {
   path: string
   methods: string[]

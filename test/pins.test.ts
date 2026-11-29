@@ -9,7 +9,7 @@ import { statusText } from '../src/host/status.ts'
 import { chatStatsOf } from '../src/host/step.ts'
 import { apply, inject, name } from '../src/host/index.ts'
 import { findPython } from '../src/host/python.ts'
-import { load, skip, world } from './helpers/harness.ts'
+import { load, nativeToolsPackage, skip, world } from './helpers/harness.ts'
 
 const dir = (): string => mkdtempSync(join(tmpdir(), 'tameru-pins-'))
 
@@ -102,7 +102,7 @@ test('through the real prompt assembler a pin reaches the system prompt verbatim
   try {
     const { LocalSubprocessRuntime } = await load('@deepseek-ai/dsh-subprocess-local')
     w.ctx.plugin(LocalSubprocessRuntime)
-    w.ctx.plugin(await load('@deepseek-ai/dsh-tool-executor-native'))
+    w.ctx.plugin(await load(nativeToolsPackage))
     const registered: Array<{ name: string; handler: (call: unknown) => Promise<{ kind: string; text: string }> }> = []
     w.ctx.provide('commands')
     w.ctx.set('commands', { register: (definition: never) => registered.push(definition) })

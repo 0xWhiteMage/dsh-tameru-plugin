@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { apply, inject, name } from '../src/host/index.ts'
 import { findPython } from '../src/host/python.ts'
 import { alreadyShortened, textOnly } from '../src/host/messages.ts'
-import { bigOutput, load, recordCompaction, skip, world } from './helpers/harness.ts'
+import { bigOutput, load, nativeToolsPackage, recordCompaction, skip, world } from './helpers/harness.ts'
 
 const python = process.env.TAMERU_TEST_PYTHON ?? findPython()?.path ?? 'python'
 
@@ -18,6 +18,7 @@ async function mounted(options: { backend?: any; contextWindow?: number } = {}) 
   const { LocalSubprocessRuntime } = await load('@deepseek-ai/dsh-subprocess-local')
   const { ctx } = w
   ctx.plugin(LocalSubprocessRuntime)
+  ctx.plugin(await load(nativeToolsPackage))
   const registered: any[] = []
   ctx.provide('commands')
   ctx.set('commands', { register: (definition: any) => registered.push(definition) })
@@ -55,7 +56,8 @@ test('a pre-step waterfall shortens old large results through the real services 
     assert.match(reply.text, /Engine 1\.10\.0 .*protocol 3/)
     assert.match(reply.text, /decisions in this chat: ok \d+/)
     // the model's way back is in the Harness's own tool registry, and the user's verbs work through the registered command
-    assert.ok(ctx.tools.definitions().some((definition: { name: string }) => definition.name === 'tameru_read_original'))
+    const definitions = typeof ctx.tools.definitions === 'function' ? ctx.tools.definitions() : ctx.tools.getAll(agent)
+    assert.ok(definitions.some((definition: { name: string }) => definition.name === 'tameru_read_original'))
     const changes = await registered[0].handler({ agent, rawInput: 'changes' })
     assert.match(changes.text, /Results Tameru shortened/)
     const ref = Number(/^\s*(\d+)/.exec(changes.text.split('\n')[1] ?? '')?.[1])
