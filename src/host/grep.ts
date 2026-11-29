@@ -8,8 +8,11 @@ const GREP_PATTERN_CHARS = 120
 const GREP_LINE_SCAN = 600
 const GREP_LINE_SHOW = 300
 const GREP_BUDGET_MS = 1500
-const BRACE_REPEAT = /^\{\d*,\d*\}|^\{\d+\}/
-const OPEN_REPEAT = /^\{\d+,\}/
+const BRACE_QUANTIFIER = /^\{(\d+)(?:,(\d*))?\}/
+// A `{n,m}` atom is optional when `n` is 0 and variable-length when `m - n` is large: enough of either
+// partitions a run of matching characters polynomially in the line's length, inside one `test` the
+// deadline cannot interrupt (four `a{1,50}` runs took seconds where four `a?` took none).
+const VARIABLE_BRACE_WIDTH = 10
 
 /**
  * True for a regular expression the search will not run: one that can backtrack catastrophically (a back-reference, a look-around,
@@ -36,11 +39,6 @@ function repeatsByBrace(pattern: string, i: number): boolean {
   if (!match) return false
   const min = Number(match[1])
   return match[2] === undefined ? min > 1 : match[2] === '' || Number(match[2]) > 1
-}
-
-/** A brace quantifier that makes its atom optional, `{0,1}`: it partitions input the way `?` does. */
-function optionalByBrace(pattern: string, i: number): boolean {
-  return pattern.startsWith('{0,1}', i)
 }
 
 export function riskyPattern(pattern: string): boolean {
@@ -93,10 +91,15 @@ export function riskyPattern(pattern: string): boolean {
       // exponentially many ways), and a run of them stalls one match even without a group (`a?a?a?a?b`)
       cur.repeated = true
       optionals++
-    } else if (ch === '{' && BRACE_REPEAT.test(pattern.slice(i))) {
-      cur.repeated = true
-      if (OPEN_REPEAT.test(pattern.slice(i))) unbounded++
-      else if (optionalByBrace(pattern, i)) optionals++
+    } else if (ch === '{') {
+      const brace = BRACE_QUANTIFIER.exec(pattern.slice(i))
+      if (brace) {
+        cur.repeated = true
+        const min = Number(brace[1])
+        const max = brace[2] === undefined ? min : brace[2] === '' ? Number.POSITIVE_INFINITY : Number(brace[2])
+        if (min === 0 && max === 1) optionals++
+        else if (max - min > VARIABLE_BRACE_WIDTH) unbounded++
+      }
     }
   }
   return unbounded > 3 || optionals > 3
