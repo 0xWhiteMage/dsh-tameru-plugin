@@ -18,16 +18,43 @@ export interface PinStore {
   purge(): string | undefined
 }
 
+/**
+ * Credential shapes a pin must not carry to the model on every request. A heuristic: it catches the common vendor prefixes, the keyword
+ * assignments people write, and the generic high-entropy tokens; it cannot catch every secret. Each shape is written to stay narrow enough
+ * that ordinary instructions still pass ("the token limit is 8000 per request", "Generate a passphrase: six random words").
+ */
 const SECRET_SHAPES: RegExp[] = [
-  /\bsk-[A-Za-z0-9_-]{16,}/, // API keys of the sk- family
+  // Vendor prefixes. `sk-` needs a hyphen; Stripe's live/test keys use an underscore (`sk_live_`, `sk_test_`).
+  /\bsk[-_](?:live_|test_)?[A-Za-z0-9_-]{16,}/, // OpenAI/Anthropic/Stripe
   /\bgh[pousr]_[A-Za-z0-9]{20,}/, // GitHub tokens
   /\bgithub_pat_[A-Za-z0-9_]{20,}/,
+  /\bglpat-[A-Za-z0-9_-]{20,}/, // GitLab personal access token
   /\bAKIA[0-9A-Z]{16}\b/, // AWS access key id
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/, // Slack tokens
   /\bAIza[0-9A-Za-z_-]{30,}/, // Google API keys
+  /\bGOCSPX-[A-Za-z0-9_-]{20,}/, // Google OAuth client secret
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, // JWTs
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\b(?:password|passwd|passphrase|secret|api[_-]?key|token)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|\S{12,})/i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/i, // PEM header, any label case
+  /\bssh-(?:rsa|dss|ed25519|ecdsa)\s+AAAA[A-Za-z0-9+/]{20,}/, // OpenSSH public key
+  // A cloud/service credential written as an assignment, where the keyword can be joined to another word: `secretKey=`, `apiToken=`,
+  // `ACCESS_TOKEN=`. The `\b` of the old shape failed inside such a word. The value must look like a credential, not like advice: an
+  // unquoted value needs a digit, a separator or a run of 12+ characters without spaces (`hunter2hunter2`, `correct-horse-battery`,
+  // `abcdefghijklmnop`), so "Generate a passphrase: preferably six random words" still passes, while a quoted value is taken as a
+  // credential once it is long enough.
+  /(?:password|passwd|passphrase|secret|secret[_-]?key|api[_-]?key|token|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{12,})/i,
+  // An HTTP auth header: `Authorization: Bearer …`, `Authorization: Basic …`.
+  /\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S{8,}/i,
+  // A URL with a password in it: `postgres://user:pass@host/db`, `https://key:secret@…`.
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]{4,}@/i,
+  // A connection-string account key (`AccountKey=…`), and the Slack/Discord webhook URLs.
+  /\baccountkey\s*=\s*[A-Za-z0-9+/=]{16,}/i,
+  /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]{20,}/,
+  /https:\/\/(?:discord|discordapp)\.com\/api\/webhooks\/[0-9]{10,}\/[A-Za-z0-9_-]{20,}/,
+  // A bare high-entropy token: 32+ hex characters, or a long base64 blob. Both are what a generic API key looks like when no vendor
+  // prefix identifies it. The base64 shape needs a mixed case and a digit or +/ so an ordinary long word or a hex digest alone still
+  // needs the hex shape; a 40-character hex git hash is a real false positive risk, so it is left to the caller's judgement.
+  /\b[0-9a-f]{32,}\b/i,
+  /\b(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])[A-Za-z0-9+/]{24,}={0,2}\b/,
 ]
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi

@@ -30,6 +30,36 @@ test('lines that look like credentials are refused, ordinary text is not', () =>
   for (const fine of ['never touch the production config', 'use the staging database, db-eu-staging', 'answer in Japanese', 'the token limit is 8000 per request', 'Generate a passphrase: preferably six random words']) assert.equal(refusal(fine), undefined, fine)
 })
 
+// The credential screen is a heuristic, but these are the shapes it was measured to miss: a vendor prefix with an underscore, an
+// assignment whose keyword is joined to another word, an auth header, a URL with a password, a connection-string key, a webhook URL,
+// and a bare high-entropy token. Ordinary instructions still pass, including a long hex-looking word and a sentence with an emoji.
+test('the credential screen covers the vendor, assignment and high-entropy shapes it used to miss', () => {
+  const secrets = [
+    'sk_live_abcdefghijklmnop1234', // Stripe live key (underscore, not hyphen)
+    'sk_test_abcdefghijklmnop1234',
+    'glpat-abcdefghijklmnopqrst', // GitLab
+    'GOCSPX-abcdefghijklmnopqrstuvwx', // Google OAuth client secret
+    'aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', // AWS secret (only the AKIA id was screened)
+    '-----BEGIN private key-----', // lowercase PEM label
+    'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7abc', // OpenSSH public key
+    'secretKey=abcdefghijklmnop', // camelCase assignment (the old \b failed inside the word)
+    'apiToken=abcdefghijklmnop',
+    'ACCESS_TOKEN=abcdefghijklmnop',
+    'auth_token: abcdefghijklmnop',
+    'AccountKey=abc123def456ghi789jkl012', // connection-string key
+    'Authorization: Bearer abcdef1234567890abcdef',
+    'Authorization: Basic dXNlcjpwYXNzd29yZA==',
+    'postgres://admin:s3cr3tpass@host/db', // password in a URL
+    'https://hooks.slack.com/services/T000/B000/abcdefghijklmnop',
+    'https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz',
+    'a3f9c1d8e7b6a5f4c3d2e1b0a9f8e7d6', // bare 32-hex token
+    'c2VjcmV0OiBodW50ZXIyaHVudGVyMg==', // bare base64 token
+  ]
+  for (const secret of secrets) assert.ok(refusal(secret), secret)
+  // Ordinary instructions that must still be pinnable.
+  for (const fine of ['the token limit is 8000 per request', 'Generate a passphrase: preferably six random words', 'commit a3f9c1d8', 'use the staging database, db-eu-staging', 'family 👨‍👩‍👧 matters', 'Never delete the production database without asking', 'keep {{this}} literal']) assert.equal(refusal(fine), undefined, fine)
+})
+
 test('pins in a file persist across instances, survive damage, and leave nothing else behind', () => {
   const folder = dir()
   try {
