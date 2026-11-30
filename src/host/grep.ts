@@ -141,15 +141,16 @@ export function grepOriginal(session: SessionLike, ref: number, pattern: string,
   const budgetMs = Math.max(1, Math.floor(options.budgetMs ?? GREP_BUDGET_MS))
   const started = Date.now()
   const matchedIndexes: number[] = []
-  const testScan = new Script('for (position = 0; position < lines.length; position++) { const line = lines[position]; if (matcher.test(line.length > scanLimit ? line.slice(0, scanLimit) : line)) results.push(position) }')
-  const matcherContext = createContext({ matcher, lines, results: matchedIndexes, position: 0, scanLimit: GREP_LINE_SCAN })
+  const counter = { count: 0 }
+  const testScan = new Script('for (position = 0; position < lines.length; position++) { const line = lines[position]; if (matcher.test(line.length > scanLimit ? line.slice(0, scanLimit) : line)) { counter.count++; if (results.length < cap) results.push(position) } }')
+  const matcherContext = createContext({ matcher, lines, results: matchedIndexes, counter, cap, position: 0, scanLimit: GREP_LINE_SCAN })
   let stopped = false
   try {
     testScan.runInContext(matcherContext, { timeout: Math.max(1, budgetMs - (Date.now() - started)) })
   } catch {
     stopped = true
   }
-  const matches = matchedIndexes.length
+  const matches = counter.count
   const out: string[] = []
   for (const index of matchedIndexes) {
     const line = lines[index]!
