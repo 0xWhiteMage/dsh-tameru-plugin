@@ -1,6 +1,6 @@
 """Tameru worker for the DeepSeek Harness plugin: one JSON request per line in, one JSON reply per line out.
 
-Start it isolated: ``python -I -B -P run_worker.py``. The directory this file lives in is added to ``sys.path`` explicitly, so the
+Start it isolated: ``python -I -B run_worker.py``. The directory this file lives in is added to ``sys.path`` explicitly, so the
 vendored ``tameru`` package imports from the plugin and nothing is picked up from the working directory or the environment.
 
 Protocol (UTF-8, ``\\n``-terminated lines, replies written with ASCII escapes only). Since engine 1.10.0 the field list, the types,

@@ -17,7 +17,7 @@ test('real managed worker recovers from a rejected request, then a process crash
   await new Promise(resolve => setTimeout(resolve, 100))
   const handles: any[] = []
   const service = { spawn(request: any) {
-    assert.deepEqual(request.argv.slice(1, 4), ['-I', '-B', '-P'])
+    assert.deepEqual(request.argv.slice(1, 3), ['-I', '-B'])
     assert.equal(request.stdio.stderr, 'ignore')
     const handle = ctx.subprocess.spawn(request)
     handles.push(handle)
