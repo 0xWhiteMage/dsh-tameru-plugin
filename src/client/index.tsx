@@ -531,6 +531,15 @@ function Bar(props: Json) {
   const viewed = viewing === null ? undefined : [...shortened, ...kept].find(item => item.ref === viewing)
   const tabs: TabId[] = ['results', 'pins', 'settings']
   const settingsKey = live && state?.effective ? [state.effective.shorten, state.effective.channel, state.effective.policy, state.effective.minConfidence].join('|') : 'none'
+  const previousCardSettingsKey = useRef(settingsKey)
+  useEffect(() => {
+    if (previousCardSettingsKey.current === settingsKey) return
+    previousCardSettingsKey.current = settingsKey
+    if (!open || tab !== 'settings') return
+    const active = document.activeElement
+    if (active instanceof HTMLElement && cardRef.current?.contains(active)) return
+    cardRef.current?.querySelector<HTMLElement>('.tameru-gateinput')?.focus()
+  }, [settingsKey, open, tab])
 
   const problemLine = status.tone === 'problem' && live || status.key === 'notConnected' || status.key === 'notRunning' || status.key === 'notRunningRetrying'
     ? h('div', { className: 'tameru-line problem' }, h(Icon, { name: 'warn', size: 13 }), h('span', null,
