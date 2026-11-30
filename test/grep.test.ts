@@ -53,11 +53,10 @@ test('riskyPattern refuses a run of wide bounded repeats, which partitions a lin
   for (const risky of ['a{1,50}a{1,50}a{1,50}a{1,50}b', 'a{0,50}'.repeat(4) + 'b', 'x{2,}{2,}y{3,99}{1,20}', 'a{0,}'.repeat(4),
     // three open repeats measured hundreds of milliseconds on one 600-character line, so they cannot be trusted inside the host
     'a*a*a*b', 'a{0,}'.repeat(3) + 'b',
-    // five or more width-ten slots measured hundreds of milliseconds to seconds inside one uninterruptible test on a
-    // full scan line; even width-two runs stay conservatively refused past the same cap
-    'a{0,10}'.repeat(5) + 'b', 'a{0,10}'.repeat(6) + 'b', 'a{0,10}'.repeat(8) + 'b', 'a{0,2}'.repeat(7) + 'b', 'a{1,2}'.repeat(7) + 'b']) assert.equal(riskyPattern(risky), true, risky)
-  // four narrow ranges stay within the budget-check granularity: their split count is bounded by the width and slot count
-  for (const fine of ['a{0,10}a{0,10}a{0,10}a{0,10}b', 'a{1,3}b{2,4}c{0,5}d{1,11}', '\\d{1,2}/\\d{1,2}/\\d{4}', 'a{0,}b']) assert.equal(riskyPattern(fine), false, fine)
+    // eight narrow but variable-width slots are enough for one uninterruptible test to run for seconds on a full scan line
+    'a{0,10}'.repeat(8) + 'b', 'a{0,2}'.repeat(7) + 'b', 'a{1,2}'.repeat(7) + 'b']) assert.equal(riskyPattern(risky), true, risky)
+  // a few narrow ranges stay cheap: their split count is bounded by the width and slot count, not by the line's length
+  for (const fine of ['a{0,10}a{0,10}a{0,10}a{0,10}b', 'a{1,3}b{2,4}c{0,5}d{1,11}', '\\d{1,2}/\\d{1,2}/\\d{4}', 'a{0,}b', 'a{0,10}'.repeat(6) + 'b']) assert.equal(riskyPattern(fine), false, fine)
 })
 
 test('grep returns the matching lines of the original with their line numbers', { skip }, async () => {
@@ -98,6 +97,27 @@ test('grep reads only what Tameru shortened and refuses bad or dangerous pattern
   // a literal is never a risk, whatever it looks like
   const literal = await tool.execute({ reference: ref, grep: '(a+)+$', literal: true }, exec)
   assert.match(literal, /\[0 matching lines/)
+})
+
+test('grep stops an accepted pattern when one line crosses its hard deadline', () => {
+  // The static guard accepts this mix, but one 600-character run of `a`s made one uninterruptible test take
+  // hundreds of milliseconds. The per-line VM deadline stops it instead of letting it consume the search budget.
+  const pattern = 'a*a{0,10}a{0,10}b'
+  assert.equal(riskyPattern(pattern), false)
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message('a'.repeat(600)) } },
+    { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
+  ]
+  const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  const started = Date.now()
+  const found = grepOriginal(session, 0, pattern)
+  assert.ok(Date.now() - started < 1000)
+  assert.equal(found.ok, true)
+  if (found.ok) {
+    assert.equal(found.matches, 0)
+    assert.match(found.text, /took longer than 25 ms/)
+  }
 })
 
 test('grep checks its time budget every few lines instead of hundreds later', () => {

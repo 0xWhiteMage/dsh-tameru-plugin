@@ -1,3 +1,4 @@
+import { createContext, Script } from 'node:vm'
 import { textOnly } from './messages.ts'
 import { listItems } from './originals.ts'
 import type { SessionLike } from './shorten.ts'
@@ -8,15 +9,17 @@ const GREP_PATTERN_CHARS = 120
 const GREP_LINE_SCAN = 600
 const GREP_LINE_SHOW = 300
 const GREP_BUDGET_MS = 1500
+// Even an accepted expression gets a hard per-line deadline: `RegExp.test` cannot otherwise be interrupted once it starts.
+const GREP_LINE_TEST_MS = 25
 // Check the clock often enough that an expensive but accepted regex cannot run hundreds of lines past the budget.
 const GREP_BUDGET_LINES = 8
 const BRACE_QUANTIFIER = /^\{(\d+)(?:,(\d*))?\}/
 // A `{n,m}` atom is optional when `n` is 0 and variable-length when `m - n` is large: enough of either
 // partitions a run of matching characters inside one `test` the deadline cannot interrupt.
 const VARIABLE_BRACE_WIDTH = 10
-// Even a narrow `{n,m}` atom is a variable-length slot. Five width-ten slots measured hundreds of milliseconds to
-// seconds inside one uninterruptible `test` on a 600-character line, so the budget check cannot stop them in time.
-const VARIABLE_BRACE_LIMIT = 4
+// Even a narrow `{n,m}` atom is a variable-length slot. The cap is conservative because enough adjacent slots can turn one
+// uninterruptible `test` into seconds of backtracking on a 600-character line.
+const VARIABLE_BRACE_LIMIT = 6
 
 /**
  * True for a regular expression the search will not run: one that can backtrack catastrophically (a back-reference, a look-around,
@@ -118,7 +121,7 @@ const escapeLiteral = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]
 /**
  * The lines of a result's original that match `pattern`, with their line numbers. A literal is matched as plain text, otherwise the
  * pattern is a regular expression (refused when `riskyPattern`). Lines are matched up to 600 characters and shown up to 300; at most
- * `max` lines come back (200 at most), and the search stops after 1.5 seconds. Only results Tameru shortened can be searched.
+ * `max` lines come back (200 at most), one line may take at most 25 ms, and the search stops after 1.5 seconds. Only results Tameru shortened can be searched.
  */
 export function grepOriginal(session: SessionLike, ref: number, pattern: string, options: { literal?: boolean; ignoreCase?: boolean; max?: number } = {}): GrepResult {
   if (!Number.isInteger(ref) || ref < 0) return { ok: false, reason: 'the reference must be a whole number' }
@@ -140,18 +143,31 @@ export function grepOriginal(session: SessionLike, ref: number, pattern: string,
   const lines = textOnly(session.eventAt(ref)!.data.message!)!.split('\n')
   const started = Date.now()
   const out: string[] = []
+  const testMatcher = new Script('matcher.test(line)')
+  const matcherContext = createContext({ matcher, line: '' }) as { matcher: RegExp; line: string }
   let matches = 0
   let stopped = false
+  let stoppedOnLine = false
   for (let i = 0; i < lines.length; i++) {
     if (i % GREP_BUDGET_LINES === GREP_BUDGET_LINES - 1 && Date.now() - started > GREP_BUDGET_MS) {
       stopped = true
       break
     }
     const line = lines[i]!
-    if (!matcher.test(line.length > GREP_LINE_SCAN ? line.slice(0, GREP_LINE_SCAN) : line)) continue
+    matcherContext.line = line.length > GREP_LINE_SCAN ? line.slice(0, GREP_LINE_SCAN) : line
+    let matched = false
+    try {
+      matched = testMatcher.runInContext(matcherContext, { timeout: GREP_LINE_TEST_MS }) === true
+    } catch {
+      stopped = true
+      stoppedOnLine = true
+      break
+    }
+    if (!matched) continue
     matches++
     if (out.length < cap) out.push(`${i + 1}: ${line.length > GREP_LINE_SHOW ? `${line.slice(0, GREP_LINE_SHOW)}…` : line}`)
   }
-  const note = `[${matches} matching line${matches === 1 ? '' : 's'}${stopped ? ` so far (the search stopped after ${GREP_BUDGET_MS} ms)` : ''} of ${lines.length}${matches > out.length ? `; the first ${out.length} are shown, narrow the pattern or read a window with offset` : ''}]`
+  const stoppedText = stoppedOnLine ? `the search stopped on a line that took longer than ${GREP_LINE_TEST_MS} ms` : `the search stopped after ${GREP_BUDGET_MS} ms`
+  const note = `[${matches} matching line${matches === 1 ? '' : 's'}${stopped ? ` so far (${stoppedText})` : ''} of ${lines.length}${matches > out.length ? `; the first ${out.length} are shown, narrow the pattern or read a window with offset` : ''}]`
   return { ok: true, text: out.length ? `${out.join('\n')}\n\n${note}` : note, matches, shown: out.length }
 }
