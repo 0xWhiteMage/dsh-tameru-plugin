@@ -10,9 +10,11 @@ const GREP_LINE_SHOW = 300
 const GREP_BUDGET_MS = 1500
 const BRACE_QUANTIFIER = /^\{(\d+)(?:,(\d*))?\}/
 // A `{n,m}` atom is optional when `n` is 0 and variable-length when `m - n` is large: enough of either
-// partitions a run of matching characters polynomially in the line's length, inside one `test` the
-// deadline cannot interrupt (four `a{1,50}` runs took seconds where four `a?` took none).
+// partitions a run of matching characters inside one `test` the deadline cannot interrupt.
 const VARIABLE_BRACE_WIDTH = 10
+// Even a narrow `{n,m}` atom is a variable-length slot. Seven or more adjacent or combined slots can turn one
+// uninterruptible `test` into seconds of backtracking on a 600-character line; six measured tens of milliseconds.
+const VARIABLE_BRACE_LIMIT = 6
 
 /**
  * True for a regular expression the search will not run: one that can backtrack catastrophically (a back-reference, a look-around,
@@ -47,6 +49,7 @@ export function riskyPattern(pattern: string): boolean {
   let cur = { repeated: false, alternation: false }
   let unbounded = 0
   let optionals = 0
+  let variableBraces = 0
   let inClass = false
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]!
@@ -99,10 +102,11 @@ export function riskyPattern(pattern: string): boolean {
         const max = brace[2] === undefined ? min : brace[2] === '' ? Number.POSITIVE_INFINITY : Number(brace[2])
         if (min === 0 && max === 1) optionals++
         else if (max - min > VARIABLE_BRACE_WIDTH) unbounded++
+        else if (max - min > 1) variableBraces++
       }
     }
   }
-  return unbounded > 3 || optionals > 3
+  return unbounded > 3 || optionals > 3 || variableBraces > VARIABLE_BRACE_LIMIT
 }
 
 export type GrepResult = { ok: true; text: string; matches: number; shown: number } | { ok: false; reason: string }
