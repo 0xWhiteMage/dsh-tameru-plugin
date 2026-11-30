@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { TRAIL_PREFIX, emptyTrail, parseTrail, renderTrail, safeLine, scanForTrail, trailMessage, type TrailState } from '../src/host/trail.ts'
+import { TRAIL_PREFIX, emptyTrail, noteMessage, parseTrail, renderTrail, safeLine, scanForTrail, trailMessage, type TrailState } from '../src/host/trail.ts'
 import { bigOutput, recordCompaction, skip, world } from './helpers/harness.ts'
 
 const compact = recordCompaction
@@ -168,6 +168,26 @@ test('a chat seen for the first time is not handed a trail for a compaction from
   } finally {
     await w.ctx.fiber.dispose()
   }
+})
+
+// A tool call in an aborted step never produced a result: it is an intent, not something the agent did, and the note claims to record
+// what the agent DID. (Also: the op comes from the tool's own name, so a goal or a search carrying a stray `path` argument is not a file.)
+test('a tool call with no result is not recorded as a file the agent touched', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  const resulted = new Set<string>()
+  const call = (id: string, name: string, args: Record<string, unknown>) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name, arguments: JSON.stringify(args) }] })
+  const result = (id: string, name: string) => ({ role: 'tool', toolCallId: id, source: { kind: 'tool', name }, content: [{ type: 'text', text: 'ok' }] })
+  // An aborted call: the assistant asked, no result ever came.
+  noteMessage(trail, call('aborted', 'read_file', { path: '/etc/shadow' }), calls, resulted)
+  // A call that did run.
+  noteMessage(trail, call('ran', 'edit_file', { path: 'src/real.ts' }), calls, resulted)
+  noteMessage(trail, result('ran', 'edit_file'), calls, resulted)
+  // The same pass `markFailures` runs.
+  for (const [path, callId] of trail.pending) if (!resulted.has(callId)) trail.files.delete(path)
+  const note = renderTrail(trail)
+  assert.ok(!note.includes('/etc/shadow'), 'the aborted call is not recorded as an act')
+  assert.match(note, /src\/real\.ts \(edited\)/, 'the call that ran is recorded')
 })
 
 test('two compactions before delivery are merged into one note', { skip }, async () => {

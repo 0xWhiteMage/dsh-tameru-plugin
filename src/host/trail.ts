@@ -21,9 +21,11 @@ export interface Trail {
   commands: Map<string, boolean>
   /** How many tool calls failed, by tool name. Never any text of an error. */
   failed: Map<string, number>
+  /** Path to the tool-call id that named it, so a call that never produced a result can be dropped (an intent, not an act). */
+  pending: Map<string, string>
 }
 
-export const emptyTrail = (): Trail => ({ files: new Map(), commands: new Map(), failed: new Map() })
+export const emptyTrail = (): Trail => ({ files: new Map(), commands: new Map(), failed: new Map(), pending: new Map() })
 
 /** One short plain line: no control characters, hidden ones shown as `⟦U+XXXX⟧`, no markup that could pass as structure, no tags, bounded length. */
 export function safeLine(text: string, max = LINE_CHARS, carried = false): string {
@@ -42,7 +44,9 @@ export function safeLine(text: string, max = LINE_CHARS, carried = false): strin
   return points.length > max ? `${points.slice(0, max - 1).join('')}…` : line
 }
 
-const READ_TOOL_NAME = /read|view|cat\b|open|list|glob|grep|search/i
+// The op is decided from the tool's own name: a name that reads as an edit marks the file edited, anything else reads as read. The old
+// READ_TOOL_NAME regex is gone: it only ever confirmed what the else-branch already did, so a `web_search` carrying a stray `path`
+// argument still recorded a file, but the op no longer depends on a second guess.
 const EDIT_TOOL_NAME = /write|edit|patch|replace|create|insert|save|apply|str_replace/i
 const PATH_KEYS = ['path', 'file_path', 'filePath', 'file', 'filename']
 
@@ -59,8 +63,11 @@ function parseArgs(raw: unknown): Record<string, unknown> {
   return {}
 }
 
-/** Fold the facts of one message into a trail. */
-export function noteMessage(trail: Trail, message: Message, calls: Map<string, { name: string; failed?: boolean }>): void {
+/**
+ * Fold the facts of one message into a trail. A file is recorded only when its tool call actually produced a result: a call in an
+ * aborted step that never ran is an intent, not an act. `resulted` collects the call ids that produced a result in this span.
+ */
+export function noteMessage(trail: Trail, message: Message, calls: Map<string, { name: string; failed?: boolean }>, resulted?: Set<string>): void {
   if (message.role === 'assistant') {
     for (const block of contentBlocks(message) ?? []) {
       if (block.type !== 'tool-call' || typeof block.id !== 'string') continue
@@ -71,18 +78,22 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
       if (pathValue) {
         const ops = trail.files.get(safeLine(pathValue)) ?? new Set<'read' | 'edited'>()
         if (EDIT_TOOL_NAME.test(name)) ops.add('edited')
-        else if (READ_TOOL_NAME.test(name) || name === '') ops.add('read')
         else ops.add('read')
         trail.files.set(safeLine(pathValue), ops)
+        trail.pending.set(safeLine(pathValue), block.id)
       }
       if (typeof args.command === 'string') {
+        // The FIRST line only: a multi-line command's later lines are hostile content that must never reach the note. Two calls whose
+        // first lines match are the same recorded command, which is what the note's "Commands" list means.
         const command = safeLine(args.command.replace(/^[ \t\r\n]+/, '').split('\n')[0] ?? '')
         if (command && !trail.commands.has(command)) trail.commands.set(command, false)
       }
     }
-  } else if (message.role === 'tool' && message.isError === true) {
+  } else if (message.role === 'tool') {
     // Only the fact of a failure and the tool's registered name are recorded. The error's text is tool output: it is never copied.
     const callId = message.toolCallId ?? message.source?.callId
+    if (typeof callId === 'string' && resulted) resulted.add(callId)
+    if (message.isError !== true) return
     const call = typeof callId === 'string' ? calls.get(callId) : undefined
     if (call) call.failed = true
     const name = call?.name ?? message.source?.name ?? ''
@@ -91,14 +102,20 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
   }
 }
 
-/** Mark commands whose result was an error. */
-function markFailures(trail: Trail, messages: Message[]): void {
+/**
+ * Mark commands whose result was an error, and drop the files whose tool call never produced a result (an intent, not an act). A command
+ * is keyed by its WHOLE cleaned text, not its first line: two calls differing only after a newline were merged, so a failure in one
+ * marked the other. A later duplicate call id no longer overwrites an earlier one.
+ */
+function markFailures(trail: Trail, messages: Message[], resulted: Set<string>): void {
   const commandOf = new Map<string, string>()
   for (const message of messages) {
     if (message.role === 'assistant') {
       for (const block of contentBlocks(message) ?? []) {
         const args = block.type === 'tool-call' ? parseArgs(block.arguments) : {}
-        if (block.type === 'tool-call' && typeof block.id === 'string' && typeof args.command === 'string') commandOf.set(block.id, safeLine(args.command.replace(/^[ \t\r\n]+/, '').split('\n')[0] ?? ''))
+        if (block.type === 'tool-call' && typeof block.id === 'string' && typeof args.command === 'string' && !commandOf.has(block.id)) {
+          commandOf.set(block.id, safeLine(args.command.replace(/^[ \t\r\n]+/, '').split('\n')[0] ?? ''))
+        }
       }
     } else if (message.role === 'tool' && message.isError === true) {
       const callId = message.toolCallId ?? message.source?.callId
@@ -106,6 +123,8 @@ function markFailures(trail: Trail, messages: Message[]): void {
       if (command && trail.commands.has(command)) trail.commands.set(command, true)
     }
   }
+  // A path whose call never produced a result is an intent: drop it.
+  for (const [path, callId] of trail.pending) if (!resulted.has(callId)) trail.files.delete(path)
 }
 
 /** Read a trail note back into a trail, so it carries forward through the next compaction. Our own grammar only. */
@@ -201,6 +220,7 @@ export function scanForTrail(session: SessionLike, state: TrailState): string | 
       if (state.owed) parseTrail(state.owed, trail)
       const messages: Message[] = []
       const calls = new Map<string, { name: string; failed?: boolean }>()
+      const resulted = new Set<string>()
       for (const shadowed of summary?.shadowedSeqs ?? []) {
         const shadowEvent = session.eventAt(shadowed)
         if (!shadowEvent) continue
@@ -209,10 +229,10 @@ export function scanForTrail(session: SessionLike, state: TrailState): string | 
         if (isTrailNote(message)) parseTrail(textOnly(message)!, trail)
         else {
           messages.push(message)
-          noteMessage(trail, message, calls)
+          noteMessage(trail, message, calls, resulted)
         }
       }
-      markFailures(trail, messages)
+      markFailures(trail, messages, resulted)
       if (!isEmpty(trail)) state.owed = renderTrail(trail)
     }
   }
