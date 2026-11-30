@@ -27,7 +27,7 @@ const SECRET_SHAPES: RegExp[] = [
   /\bAIza[0-9A-Za-z_-]{30,}/, // Google API keys
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, // JWTs
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\b(?:password|passwd|passphrase|secret|api[_-]?key|token)\s*[:=]\s*(?:["\'][^"\']{8,}["\']|\S{8,})/i,
+  /\b(?:password|passwd|passphrase|secret|api[_-]?key|token)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|\S{8,})/i,
 ]
 
 export const HIDDEN_REFUSAL = 'That line holds invisible characters (such as bidi controls or Unicode tags) that the model would read but you would not see, so it was not pinned.'
