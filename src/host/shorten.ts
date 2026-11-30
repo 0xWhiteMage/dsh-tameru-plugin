@@ -77,7 +77,7 @@ export const SCREENED_WITHHELD = '[§] (flagged block withheld)'
 /** The `id`/`op` envelope and newline a serialized request travels inside. */
 const WIRE_OVERHEAD_BYTES = 1024
 /** True when the request's serialized line cannot reach the engine: it counts as `too_large` without a call. */
-const overWireCap = (request: CompressRequest): boolean => Buffer.byteLength(JSON.stringify(request), 'utf8') + WIRE_OVERHEAD_BYTES > MAX_REQUEST_BYTES
+export const overWireCap = (request: CompressRequest): boolean => Buffer.byteLength(JSON.stringify(request), 'utf8') + WIRE_OVERHEAD_BYTES > MAX_REQUEST_BYTES
 
 /** The engine's named option set for this plugin's call (`tameru/presets.json`): extract strategy, no originals stored, 25% minimum saving. */
 export const ENGINE_PRESET = 'dsh-tool-result@1'
@@ -526,7 +526,10 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
         pass.ready?.delete(dKey)
         return
       }
-      const beforeTokens = tokensOf.get(candidate.seq) ?? meter.estimateMessage(candidate.message)
+      // Both sides are priced the same way. `tokensOf` holds the meter's per-node heuristic tokens for the node's own content; comparing
+      // that to `estimateMessage(replacement)` compared two different scales, so a reply longer than the original could still pass. The
+      // node figure is kept for the batch arithmetic (chooseBatch prices the surface with it), but the accept/decline test estimates both.
+      const beforeTokens = meter.estimateMessage(candidate.message)
       let chosen: { newText: string; replacement: Message; afterTokens: number } | undefined
       let declineReason: 'longer_than_stock_cut' | 'not_enough_tokens' = 'not_enough_tokens'
       const extracts = result.screened ? [result.text, SCREENED_WITHHELD] : [result.text]

@@ -169,17 +169,26 @@ function fromWireDropped(value: unknown): Dropped[] {
   return out
 }
 
+// The engine is local and isolated, but a compromised or buggy worker must not be able to push a number the host trusts into a write: an
+// out-of-range confidence was accepted, a negative token count could make a replacement look like a saving, and an out-of-range plan
+// candidate made the engine reject the whole plan request (silently disabling the pass). Every numeric field is bounded here.
+const bounded = (value: unknown, low: number, high: number, fallback: number): number =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : fallback
+/** A confidence is a probability, or absent. */
+const confidenceOf = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : null
+
 export function fromWireResult(result: Record<string, unknown>): CompressResult | undefined {
   if (typeof result.text !== 'string' || typeof result.fail_open !== 'boolean') return undefined
-  const number = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+  const number = (value: unknown): number => bounded(value, 0, Number.MAX_SAFE_INTEGER, 0)
   return {
     text: result.text,
     failOpen: result.fail_open,
     originalTokens: number(result.original_tokens),
     keptTokens: number(result.kept_tokens),
-    tokensSavedPct: number(result.tokens_saved_pct),
+    tokensSavedPct: bounded(result.tokens_saved_pct, -100, 100, 0),
     risk: typeof result.risk === 'string' ? result.risk : null,
-    confidence: typeof result.confidence === 'number' ? result.confidence : null,
+    confidence: confidenceOf(result.confidence),
     contentType: typeof result.content_type === 'string' ? result.content_type : 'text',
     reasons: Array.isArray(result.reasons) ? result.reasons.filter((r): r is string => typeof r === 'string') : [],
     sanitized: result.sanitized === true,
@@ -187,7 +196,7 @@ export function fromWireResult(result: Record<string, unknown>): CompressResult 
     ...(typeof result.confidence_basis === 'string' ? { confidenceBasis: result.confidence_basis } : {}),
     ...(typeof result.stable_key === 'string' && result.stable_key !== '' ? { stableKey: result.stable_key } : {}),
     dropped: fromWireDropped(result.dropped),
-    ...(typeof result.fact_lines_dropped === 'number' ? { factLinesDropped: result.fact_lines_dropped } : {}),
+    ...(typeof result.fact_lines_dropped === 'number' ? { factLinesDropped: Math.floor(bounded(result.fact_lines_dropped, 0, Number.MAX_SAFE_INTEGER, 0)) } : {}),
     ...(typeof result.result_schema === 'number' ? { resultSchema: result.result_schema } : {}),
     ...(typeof result.preset === 'string' ? { preset: result.preset } : {}),
     ...(result.screened === true ? { screened: true } : {}),

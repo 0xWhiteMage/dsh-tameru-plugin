@@ -147,6 +147,9 @@ test('nonpositive token savings and insufficient savings for the rewritten tail 
         return { seq, tokens: cost, heuristicTokens: cost }
       }),
     })
+    // The accept/decline test prices both messages with `estimateMessage`, so the "tiny original" this case describes has to be the
+    // message estimate too; otherwise the node figure and the message figure disagree and the case tests nothing.
+    ctx.meter.estimateMessage = message => (message.content[0]?.text?.length ?? 0) >= output.length ? pricedOutput : Math.ceil((message.content[0]?.text?.length ?? 0) / 4)
     assert.deepEqual(await shortenPass(ctx), { kind: 'skipped', reason })
     assert.equal(events.length, 4)
     assert.deepEqual(nodes, [0, 1, 2, 3])
@@ -195,9 +198,13 @@ test('an acceptable extract at the activation boundary writes a price event befo
   assert.match(text, new RegExp(`ref=${result.seq}\\]\\nERROR: build failed$`))
   assert.deepEqual(nodes, [0, 1, replacement?.seq, 3])
   const afterTokens = Math.ceil(text.length / 4)
+  // `beforeTokens` is now the meter's estimate of the original message (the same measure as `afterTokens`), not the node's heuristic
+  // token count: comparing the two different scales let a reply longer than the original pass. The fixture's node tokens are a flat 500,
+  // so the honest before figure is the message estimate.
+  const beforeTokens = Math.ceil(output.length / 4)
   assert.deepEqual(outcome, {
-    kind: 'applied', candidates: 1, freedTokens: 500 - afterTokens,
-    applied: [{ originalSeq: result.seq, replacementSeq: replacement?.seq, toolName: 'bash', beforeTokens: 500, afterTokens }],
+    kind: 'applied', candidates: 1, freedTokens: beforeTokens - afterTokens,
+    applied: [{ originalSeq: result.seq, replacementSeq: replacement?.seq, toolName: 'bash', beforeTokens, afterTokens }],
   })
 })
 

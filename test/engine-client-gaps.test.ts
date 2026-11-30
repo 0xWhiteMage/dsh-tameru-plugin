@@ -22,6 +22,23 @@ test('wire result readers reject missing required fields and default optional me
   assert.deepEqual(fromWireVersion({ engine_version: '1.9.0', protocol: 1 }), { engineVersion: '1.9.0', protocol: 1, python: '', vendoredFrom: null, presets: [] })
 })
 
+// A compromised or buggy worker must not be able to push a number the host trusts into a write: an out-of-range confidence was accepted
+// as-is, a negative token count could make a replacement look like a saving, and an out-of-range plan candidate made the engine reject the
+// whole plan request (`bad_candidate`), silently disabling the pass.
+test('every numeric field of a wire result is bounded, whatever the worker sends', () => {
+  const bounds = (wire: Record<string, unknown>) => fromWireResult({ text: 'x', fail_open: false, sanitized: false, ...wire })!
+  assert.equal(bounds({ confidence: -5 }).confidence, 0, 'a negative confidence clamps to 0')
+  assert.equal(bounds({ confidence: 1e9 }).confidence, 1, 'a confidence above 1 clamps to 1')
+  assert.equal(bounds({ confidence: 0.42 }).confidence, 0.42, 'a real confidence is kept')
+  assert.equal(bounds({ confidence: null }).confidence, null, 'a missing confidence stays absent')
+  assert.equal(bounds({ original_tokens: -1e9 }).originalTokens, 0)
+  assert.equal(bounds({ kept_tokens: -1 }).keptTokens, 0)
+  assert.equal(bounds({ tokens_saved_pct: -500 }).tokensSavedPct, -100)
+  assert.equal(bounds({ tokens_saved_pct: 500 }).tokensSavedPct, 100)
+  assert.equal(bounds({ fact_lines_dropped: -1e9 }).factLinesDropped, 0)
+  assert.equal(bounds({ fact_lines_dropped: 3.7 }).factLinesDropped, 3)
+})
+
 test('line splitting preserves UTF-8 across every byte boundary and ignores empty CRLF lines', () => {
   const splitter = new LineSplitter()
   const lines: string[] = []

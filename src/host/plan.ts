@@ -16,6 +16,7 @@ import {
   appendPricedReplacement,
   compactionOpen,
   itemKey,
+  overWireCap,
   readSurface,
   shortenedText,
   tooLargeText,
@@ -116,8 +117,19 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
   const entries = readSurface(session)
   const tokensOf = new Map(measurement.nodes.map(node => [node.seq, node.heuristicTokens]))
   const keptChars = stockKeptChars(config)
+  // `reason` can come from the worker's own reply text (`stub:${action.reason}`), so it is bounded here: an unbounded key made the
+  // `/tameru` status line thousands of characters long (12 keys of 505 characters gave a 6,058-character line). Distinct keys are capped
+  // too, so a hostile worker cannot grow the record without limit.
+  const MAX_REASON_CHARS = 60
+  const MAX_REASON_KEYS = 40
   const note = (reason: string): void => {
-    if (pass.reasons) pass.reasons[reason] = (pass.reasons[reason] ?? 0) + 1
+    if (!pass.reasons) return
+    const key = reason.length > MAX_REASON_CHARS ? `${reason.slice(0, MAX_REASON_CHARS)}…` : reason
+    if (pass.reasons[key] === undefined && Object.keys(pass.reasons).length >= MAX_REASON_KEYS) {
+      pass.reasons['other'] = (pass.reasons['other'] ?? 0) + 1
+      return
+    }
+    pass.reasons[key] = (pass.reasons[key] ?? 0) + 1
   }
 
   // every tool result is an item; stock's cut set is its own measure (text code points over the threshold), nothing protected
@@ -132,9 +144,13 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
     const item: PlannedItem = { seq: entry.seq, index, event: entry.event, message, origin: entry.seq, text: textOnly(message), chars, stockAction: chars > config.thresholdChars ? 'cut' : 'keep' }
     items.push(item)
     if (item.stockAction !== 'cut') continue
-    // a result the engine cannot analyse (`too_large`) plans to the header with its read-original reference, not a stub
-    const stubContent = chars > TOO_LARGE_CHARS
-      ? [{ type: 'text', text: tooLargeText(item.text ?? '', entry.seq) }]
+    // A result the engine cannot analyse plans to the header with its read-original reference, not a stub. Two limits apply: past 8M
+    // code points the engine fails open `too_large`, and past the worker's 16 MiB line cap the request is never answered at all. The
+    // second is a BYTE limit, so a result of 4-byte characters under the 8M code-point ceiling can still exceed it.
+    const text = item.text ?? ''
+    const overCap = chars > TOO_LARGE_CHARS || overWireCap({ text, query: '', preset: ENGINE_PRESET, anchorErrors: ANCHOR_ERRORS, redactSecrets: REDACT_SECRETS })
+    const stubContent = overCap
+      ? [{ type: 'text', text: tooLargeText(text, entry.seq) }]
       : pruneContent(blocks, config)
     if (stubContent === null) continue // chars > threshold makes a stub exist, but a missed one would leave the cut uncovered
     item.stubContent = stubContent
@@ -178,8 +194,9 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
       const key = itemKey(item.seq, item.chars)
       const text = item.text
       if (text === undefined || alreadyShortened(text) || hasSpillNotice(text)) return
-      if (codePointLength(text) > TOO_LARGE_CHARS) {
-        item.ask = 'too_large' // the header above carries it; no engine call is sent
+      // The header above already carries it: no engine call is sent for a result past either limit.
+      if (codePointLength(text) > TOO_LARGE_CHARS || overWireCap({ text, query: '', preset: ENGINE_PRESET, anchorErrors: ANCHOR_ERRORS, redactSecrets: REDACT_SECRETS })) {
+        item.ask = 'too_large'
         return
       }
       if (item.message.isError === true || item.message.source?.name === READ_TOOL) return
@@ -206,7 +223,14 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
         queryParts: queryPartsFor(lookup, item.index, callId(item)),
         deriveSelectorQuery: true,
       }
-      // the pass budget is enforced inside the call too: the remaining milliseconds cap the in-flight deadline
+      // The pass budget is enforced inside the call too: the remaining milliseconds cap the in-flight deadline. A request the worker
+      // cannot hold (over its 16 MiB line cap) is never answered — the ordinary pass detects that and writes the read-original header
+      // instead of a miss; without the same check here, the plan wrote a stock stub with no `ref=`, so the model lost its only way back
+      // to the original. The cap is measured in BYTES: a result under the 8M code-point limit can still be over 16 MiB of UTF-8.
+      if (overWireCap(request)) {
+        item.ask = 'too_large'
+        return
+      }
       const cached = pass.extractCache?.get(key)
       let result = cached !== undefined ? await Promise.race([cached, new Promise<undefined>(done => setTimeout(done, remaining()))]) : undefined
       result ??= await client.compress(request, remaining())
@@ -217,9 +241,15 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
       }
       const newText = shortenedText(sourceText, result.text, item.origin, result.dropped)
       const replacement: Message = { ...item.message, content: [{ type: 'text', text: newText }] }
-      const beforeTokens = tokensOf.get(item.seq) ?? meter.estimateMessage(item.message)
+      // Both sides are priced the same way: `tokensOf` holds the meter's per-node heuristic tokens, which are computed for the node's
+      // own content, so comparing that to `estimateMessage(replacement)` compared two different scales and let a reply far longer than
+      // the original pass the check. Estimating both messages here keeps the comparison honest; the node figure stays the fallback.
+      const beforeTokens = meter.estimateMessage(item.message)
       const afterTokens = meter.estimateMessage(replacement)
-      if (afterTokens >= beforeTokens && !result.failOpen) {
+      // A longer text is never a shortening, fail-open or not. `fail_open` means "the engine could not analyse this", not "accept
+      // whatever it hands back"; the ordinary pass has no exemption here (shorten.ts:541), and exempting fail-open let a reply grow the
+      // session while reporting negative freedTokens. (A `too_large` item never reaches this point: it returns above with the header.)
+      if (afterTokens >= beforeTokens) {
         item.ask = 'not_enough_tokens'
         return
       }
@@ -250,11 +280,13 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
       : {
           compressedChars: codePointLength(item.extract.newText),
           tokensSaved: Math.max(0, item.extract.beforeTokens - item.extract.afterTokens),
-          confidence: item.extract.confidence,
+          // The engine validates every candidate and rejects the WHOLE request on one bad field (`bad_candidate`), which silently
+          // disabled the pass. These bounds are the ranges `protocol.py` accepts, applied here so a hostile reply cannot poison it.
+          confidence: item.extract.confidence === null ? null : Math.min(1, Math.max(0, item.extract.confidence)),
           failOpen: item.extract.failOpen,
           risk: item.extract.risk,
           fingerprintsOk: true,
-          factLinesDropped: item.extract.factLinesDropped,
+          factLinesDropped: Math.max(0, Math.floor(item.extract.factLinesDropped)),
         }
   const request: PlanRequest = {
     event: 'trigger',
@@ -345,5 +377,15 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
     }
   }
   if (applied.length === 0) return { kind: 'skipped', reason: 'surface_changed' }
+  // Coverage is total by construction (the contract at the top of this file), so a cut item the reply never named is a violation, not a
+  // quiet omission: it stays in full with nothing recorded. Count it like the uncovered case above.
+  const named = new Set(reply.actions.map(action => action.id))
+  for (const cut of cuts) {
+    const id = itemKey(cut.seq, cut.chars)
+    if (!named.has(id)) {
+      note('uncovered')
+      pass.observe?.({ kind: 'decline', key: id, reason: 'uncovered', event: 'trigger' })
+    }
+  }
   return { kind: 'applied', applied, freedTokens: applied.reduce((sum, a) => sum + (a.beforeTokens - a.afterTokens), 0), candidates: cuts.length }
 }

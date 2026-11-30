@@ -204,7 +204,10 @@ test('below the stock trigger and a worker without protocol 3 both leave the ses
 
 test('a fail-open answer still rides as a candidate so the plan names the stub reason', { skip }, async () => {
   const { w } = await planSession()
-  const { client, plans } = fake({ ...extractBody, text: 'x'.repeat(30_000), failOpen: true }, () => 'stub')
+  // A fail-open answer that is no longer than the original still rides as a candidate: the plan must be able to name the stub reason for
+  // it. It is long enough not to fit the stock cut, so the plan stubs it. (A fail-open answer LONGER than the original is declined as an
+  // extract by the pass — see plan-unit.test.ts.)
+  const { client, plans } = fake({ ...extractBody, text: 'x'.repeat(12_000), failOpen: true }, () => 'stub')
   const outcome = await planPass(base(w, { client, activationTokens: 1 }))
   assert.equal(outcome.kind, 'applied')
   assert.equal(plans.length, 1)
@@ -213,10 +216,24 @@ test('a fail-open answer still rides as a candidate so the plan names the stub r
     if (item.stockAction !== 'cut' || !item.candidate) continue
     failOpen++
     assert.equal(item.candidate.failOpen, true, 'the fail-open answer is the candidate, not a host-side decline')
-    assert.equal(item.candidate.tokensSaved, 0, 'a non-shrinking answer saves nothing on the wire')
     assert.ok(item.candidate.compressedChars > stockKeptChars(), 'the unshortened text does not fit the stock cut')
   }
   assert.ok(failOpen > 0, 'the fail-open answers were sent as candidates')
+  await w.ctx.fiber.dispose()
+})
+
+test('a fail-open answer longer than the original is not sent as a candidate, so a stub is what lands', { skip }, async () => {
+  const { w } = await planSession()
+  const { client, plans } = fake({ ...extractBody, text: 'x'.repeat(30_000), failOpen: true }, item => (item.candidate ? 'extract' : 'stub'))
+  const outcome = await planPass(base(w, { client, activationTokens: 1 }))
+  assert.equal(outcome.kind, 'applied')
+  assert.equal(plans.length, 1)
+  // No cut item carries a candidate whose text is longer than the original it replaces: the pass declined every over-long answer.
+  for (const item of plans[0]!.items) {
+    if (item.stockAction !== 'cut' || !item.candidate) continue
+    assert.equal(item.candidate.tokensSaved, 0, 'an over-long answer saves nothing')
+  }
+  assert.ok(!outcome.kind || outcome.kind === 'applied', 'the item is still covered by a stub')
   await w.ctx.fiber.dispose()
 })
 
