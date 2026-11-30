@@ -27,6 +27,31 @@ test('pins and settings are written readable by their owner only, in a folder on
   }
 })
 
+// On Windows there is no mode bit to set: the folder inherits its access list from the user's profile. The plugin replaces that list with
+// one that names this user (plus SYSTEM and Administrators, which the OS needs) and nothing else, so a profile folder shared with another
+// account no longer lets them read the pins. Best effort: a missing icacls leaves the folder as it was.
+test('on Windows the state folder loses its inherited access list', { skip: posix && 'Windows ACL only' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'tameru-acl-'))
+  try {
+    const folder = join(root, 'tameru')
+    mkdirSync(folder, { recursive: true })
+    const before = execFileSync('icacls', [folder], { encoding: 'utf8' })
+    // The inherited entries carry an `(I)` marker; after tightening there is none left.
+    assert.match(before, /\(I\)/, 'the folder starts with an inherited access list')
+    // Reading through the plugin's own path calls securePrivateDir, which tightens the list once.
+    assert.deepEqual(readSaved(folder), {})
+    const after = execFileSync('icacls', [folder], { encoding: 'utf8' })
+    assert.doesNotMatch(after, /\(I\)/, 'no inherited entry remains')
+    assert.match(after, new RegExp(process.env.USERNAME ?? 'User'), 'this user is named explicitly')
+    // A second access is cheap: the folder is not tightened again.
+    const started = Date.now()
+    assert.deepEqual(readSaved(folder), {})
+    assert.ok(Date.now() - started < 200, 'the ACL is applied once per folder, not on every read')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('a leftover temporary file, even a link planted elsewhere, is replaced and never written through', { skip: !posix && 'symlinks need privileges on Windows' }, () => {
   const root = mkdtempSync(join(tmpdir(), 'tameru-state-'))
   try {

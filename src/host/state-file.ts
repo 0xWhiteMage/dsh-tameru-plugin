@@ -1,4 +1,5 @@
 import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { dirname } from 'node:path'
 
 // Modes and owners are POSIX only: on Windows the folder keeps the access list it inherits from the user's profile, and only the link and
@@ -6,6 +7,30 @@ import { dirname } from 'node:path'
 const posix = process.platform !== 'win32'
 
 const refused = (path: string, why: string): Error => new Error(`${path} ${why}, so Tameru leaves it alone`)
+
+/** Folders whose Windows access list this process has already tightened, so `icacls` runs once per folder, not once per read. */
+const aclDone = new Set<string>()
+
+/**
+ * On Windows, replace the inherited access list with one that names this user (plus SYSTEM and Administrators, which the OS needs) and
+ * nothing else. The inherited list on a normal profile grants the user, Administrators and SYSTEM only, so this changes little in the
+ * common case — but it also covers a profile whose folder is shared with another account, where the inherited list would let them read
+ * the pins. Best effort: a missing `icacls`, a locked-down shell or a refusal leaves the folder as it was (the POSIX checks do not run
+ * there anyway, and the state files are still plain files this user owns).
+ */
+function tightenWindowsAcl(directory: string): void {
+  if (posix || aclDone.has(directory)) return
+  aclDone.add(directory)
+  const user = process.env.USERNAME?.trim()
+  if (!user) return
+  const domain = process.env.USERDOMAIN?.trim()
+  const principal = domain ? `${domain}\\${user}` : user
+  try {
+    execFileSync('icacls', [directory, '/inheritance:r', '/grant:r', `${principal}:(OI)(CI)F`, '/grant', 'SYSTEM:(OI)(CI)F', '/grant', 'BUILTIN\\Administrators:(OI)(CI)F'], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    // best effort: the folder is left as it was
+  }
+}
 
 /**
  * Make and check our state folder (`<Harness home>/tameru`): a real folder, not a link, owned by this user and closed to everyone else.
@@ -16,7 +41,10 @@ export function securePrivateDir(directory: string): void {
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const stat = lstatSync(directory)
   if (!stat.isDirectory()) throw refused(directory, 'is not a folder')
-  if (!posix) return
+  if (!posix) {
+    tightenWindowsAcl(directory)
+    return
+  }
   if (stat.uid !== process.getuid?.()) throw refused(directory, 'belongs to another user')
   if ((stat.mode & 0o077) !== 0) chmodSync(directory, stat.mode & 0o700)
 }
