@@ -26,8 +26,8 @@ test('a pin is one clean line of at most 300 characters, never a duplicate, at m
 })
 
 test('lines that look like credentials are refused, ordinary text is not', () => {
-  for (const secret of ['use sk-abcdefghijklmnop1234 for it', 'ghp_abcdefghijklmnopqrstuvwxyz0123', 'AKIAABCDEFGHIJKLMNOP', 'password = hunter2hunter2', 'password = abcdefgh', 'password = hunter2x', 'api_key=Abcd1234', 'passphrase = correcthorsebattery', 'passphrase = short passphrase = correcthorsebattery', 'password = "a b c d e f"', 'token: abcdefgh12345678', 'token: "a b c d e f"', "password = \"correct horse's battery\"", 'xoxb-1234567890-abcdef', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmn']) assert.ok(refusal(secret), secret)
-  for (const fine of ['never touch the production config', 'use the staging database, db-eu-staging', 'answer in Japanese', 'the token limit is 8000 per request', 'Generate a passphrase: preferably six random words']) assert.equal(refusal(fine), undefined, fine)
+  for (const secret of ['use sk-abcdefghijklmnop1234 for it', 'ghp_abcdefghijklmnopqrstuvwxyz0123', 'AKIAABCDEFGHIJKLMNOP', 'password = hunter2hunter2', 'password = abcdefgh', 'password = hunter2x', 'api_key=Abcd1234', 'passphrase = correcthorsebattery', 'passphrase = CorrectH', 'passphrase = short passphrase = correcthorsebattery', 'password = "a b c d e f"', 'token: abcdefgh12345678', 'token: "a b c d e f"', "password = \"correct horse's battery\"", 'xoxb-1234567890-abcdef', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmn']) assert.ok(refusal(secret), secret)
+  for (const fine of ['never touch the production config', 'use the staging database, db-eu-staging', 'answer in Japanese', 'the token limit is 8000 per request', 'Generate a passphrase: preferably six random words', 'Generate a passphrase: Preferably six random words']) assert.equal(refusal(fine), undefined, fine)
 })
 
 test('pins in a file persist across instances, survive damage, and leave nothing else behind', () => {

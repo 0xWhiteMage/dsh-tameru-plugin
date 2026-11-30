@@ -39,7 +39,8 @@ function passphraseAssignment(text: string): boolean {
     const raw = match[1]
     const quoted = raw.startsWith('"') || raw.startsWith("'")
     const value = quoted ? raw.slice(1, -1) : raw
-    if (value.length >= 8 && (quoted || value.length >= 12 || /[0-9A-Z]|[^A-Za-z0-9]/.test(value))) return true
+    const capitals = (value.match(/[A-Z]/g) || []).length
+    if (value.length >= 8 && (quoted || value.length >= 12 || /[0-9]|[^A-Za-z0-9]/.test(value) || capitals >= 2)) return true
   }
   return false
 }
