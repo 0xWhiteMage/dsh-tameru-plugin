@@ -26,7 +26,7 @@ test('a pin is one clean line of at most 300 characters, never a duplicate, at m
 })
 
 test('lines that look like credentials are refused, ordinary text is not', () => {
-  for (const secret of ['use sk-abcdefghijklmnop1234 for it', 'ghp_abcdefghijklmnopqrstuvwxyz0123', 'AKIAABCDEFGHIJKLMNOP', 'password = hunter2hunter2', 'token: abcdefgh12345678', 'xoxb-1234567890-abcdef', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmn']) assert.ok(refusal(secret), secret)
+  for (const secret of ['use sk-abcdefghijklmnop1234 for it', 'ghp_abcdefghijklmnopqrstuvwxyz0123', 'AKIAABCDEFGHIJKLMNOP', 'password = hunter2hunter2', 'passphrase = correcthorsebattery', 'password = "a b c d e f"', 'token: abcdefgh12345678', 'token: "a b c d e f"', 'xoxb-1234567890-abcdef', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmn']) assert.ok(refusal(secret), secret)
   for (const fine of ['never touch the production config', 'use the staging database, db-eu-staging', 'answer in Japanese', 'the token limit is 8000 per request']) assert.equal(refusal(fine), undefined, fine)
 })
 
