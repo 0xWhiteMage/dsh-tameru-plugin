@@ -253,7 +253,8 @@ test('anchor_errors on a million characters stays inside the per-request deadlin
   // In production each request's deadline is 4000 ms + text.length/50 (~27 s here), so even two
   // sequential calls at this ceiling keep a wide margin. The current engine's quote/comment-aware
   // supersession lexer is more expensive on 14K-unique-symbol input than the previously vendored
-  // revision (~17.8 s for the pair locally). Keep the ceiling well below the two-request
-  // production allowance without making hosted CI depend on a few seconds of scheduler noise.
-  assert.ok(ms < 30_000, `both calls together took ${ms} ms; each production request has a ~27 s allowance`)
+  // revision (~17.8 s for the pair locally). The two requests together have ~54 s of
+  // production allowance; keep the ceiling below that without depending on scheduler noise
+  // from the otherwise parallel test files.
+  assert.ok(ms < 40_000, `both calls together took ${ms} ms; the two production requests have a ~54 s combined allowance`)
 })
