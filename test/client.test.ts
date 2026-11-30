@@ -141,9 +141,9 @@ function renderBar(options: {
   lang?: string; openTab?: 'results' | 'pins' | 'settings'; menuOpen?: boolean; fetch?: typeof fetch
 }): any {
   const document = { documentElement: { lang: options.lang ?? 'en' }, body: {}, createElement: () => ({ setAttribute() {}, remove() {} }), head: { appendChild() {} } }
-  const anchor = { left: 12, bottom: 100, width: 264, maxHeight: 360 }
+  const anchor = { left: 12, bottom: 100, width: 380, maxHeight: 360 }
   const barState = [!!options.openTab, options.openTab, undefined, options.state, undefined, undefined, undefined, undefined, options.openTab ? anchor : undefined]
-  const menuState = [!!options.menuOpen, options.menuOpen ? anchor : undefined]
+  const menuState = [!!options.menuOpen, undefined, options.menuOpen ? anchor : undefined]
   let frame = { component: '', stateIndex: 0 }
   const react = {
     // components are called at once, as React would when it renders them, so the whole tree is there to look at
@@ -292,7 +292,7 @@ test('the context ring fills from the Harness projection but uses the plugin act
   assert.equal(find(ring, n => n.type === 'line').length, 0)
 })
 
-test('the strength menu checks the current preset, forces every-step for a gate preset, and Off patches only shortening', () => {
+test('the strength popover checks the current preset, forces every-step for a gate preset, and Off patches only shortening', () => {
   const requests: unknown[] = []
   const fetch: typeof globalThis.fetch = async (url, init) => {
     requests.push([url, init?.method, JSON.parse(String(init?.body))])
@@ -301,29 +301,39 @@ test('the strength menu checks the current preset, forces every-step for a gate 
   const bar = renderBar({ primitives: {}, state: liveState, menuOpen: true, fetch })
   const [trigger] = find(bar, n => n.props?.id === 'tameru-strength')
   assert.equal(trigger.props['aria-expanded'], true)
-  const [menu] = find(bar, n => n.props?.role === 'menu')
-  const options = find(menu, n => n.props?.role === 'menuitemradio')
-  const label = (option: any) => textOf(find(option, n => n.props?.className === 'name')[0])
-  assert.deepEqual(options.map(label), ['Off', 'Less', 'Normal', 'More'])
-  assert.deepEqual(options.filter(n => n.props['aria-checked']).map(label), ['Normal'])
+  const [panel] = find(bar, n => n.props?.role === 'dialog')
+  const options = find(panel, n => n.props?.className === 'tameru-preset')
+  const label = (option: any) => option.props['data-id']
+  assert.deepEqual(options.map(label), ['off', 'less', 'normal', 'more'])
+  assert.deepEqual(options.filter(n => n.props['aria-pressed']).map(label), ['normal'])
   options[2].props.onClick()
   assert.deepEqual(requests, [], 'picking the active preset does not rewrite settings')
   options[0].props.onClick()
   assert.deepEqual(requests, [['api/tameru', 'POST', { endpoint: 'settings', payload: { patch: { shorten: false } } }]])
   options[1].props.onClick()
   assert.deepEqual(requests[1], ['api/tameru', 'POST', { endpoint: 'settings', payload: { patch: { shorten: true, policy: 'every-step', minConfidence: 0.85 } } }], 'a gate preset also leaves beta trigger policies')
-  const [customize] = find(menu, n => n.props?.role === 'menuitem')
-  assert.ok(customize, 'the menu has a way to the custom settings controls')
+  const sections = find(panel, n => n.props?.className === 'tameru-custom' || n.props?.className === 'tameru-presets')
+  assert.deepEqual(sections.map(n => n.props.className), ['tameru-presets', 'tameru-custom'], 'preset controls stay first while a preset is active')
+  const [customize] = find(panel, n => n.props?.className === 'tameru-customhead')
+  assert.ok(customize, 'the popover has direct custom settings controls')
+  assert.equal(customize.props['aria-expanded'], false, 'the editor is collapsed while a preset is active')
   assert.match(textOf(customize), /Customize/)
 })
 
-test('the strength menu shows a custom value as checked but disabled', {}, () => {
+test('the strength popover opens the direct editor when a custom value is active', {}, () => {
   const state = { ...liveState, effective: { ...liveState.effective, minConfidence: 0.42 } }
   const bar = renderBar({ primitives: {}, state, menuOpen: true })
-  const [current] = find(bar, n => n.props?.role === 'menuitemradio' && n.props['aria-checked'])
-  assert.ok(current, 'the Custom setting on the trigger has no checked item in the menu')
-  assert.match(textOf(current), /Custom/)
-  assert.equal(current.props.disabled, true)
+  const [panel] = find(bar, n => n.props?.role === 'dialog')
+  const [current] = find(panel, n => n.props?.className === 'tameru-customhead')
+  assert.ok(current, 'the custom editor is present')
+  assert.equal(current.props['aria-expanded'], true)
+  assert.match(textOf(current), /Customize/)
+  assert.match(textOf(current), /Active/)
+  assert.match(textOf(panel), /policy every-step · confidence gate 0\.42/)
+  const sections = find(panel, n => n.props?.className === 'tameru-custom' || n.props?.className === 'tameru-presets')
+  assert.deepEqual(sections.map(n => n.props.className), ['tameru-custom', 'tameru-presets'], 'custom controls come first while they are the active state')
+  assert.equal(find(panel, n => n.type === 'input' && n.props.type === 'range').length, 1, 'the editor is inline, not hidden behind another screen')
+  assert.equal(find(panel, n => n.props?.role === 'menuitemradio').length, 0)
 })
 
 test('the settings tab exposes the custom channel, policy and gate controls without hiding the state in force', () => {

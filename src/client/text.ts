@@ -18,6 +18,7 @@ const LOCAL: Record<Language, {
   customLine: string
   customize: string
   customizeLine: string
+  active: string
   tabSettings: string
   settings: {
     intro: string
@@ -28,6 +29,7 @@ const LOCAL: Record<Language, {
     policy: string
     policyLine: string
     gate: string
+    gateSlider: string
     gateLine: string
     apply: string
     reset: string
@@ -51,9 +53,10 @@ const LOCAL: Record<Language, {
     tabs: 'Tameru sections',
     loading: '…',
     customName: 'Custom',
-    customLine: 'A gate or policy outside these four is in force. Choose a strength above, or use Customize.',
+    customLine: 'The current policy or gate does not match a preset.',
     customize: 'Customize',
-    customizeLine: 'Open the channel, policy and confidence gate controls.',
+    customizeLine: 'Set the channel, policy and confidence gate directly.',
+    active: 'Active',
     tabSettings: 'Strength',
     settings: {
       intro: 'Custom comes from the channel, policy or confidence gate in force. Changes apply to every chat.',
@@ -64,6 +67,7 @@ const LOCAL: Record<Language, {
       policy: 'When to act',
       policyLine: 'The policy is used only on beta. every-step is the tested stable behaviour.',
       gate: 'Confidence gate',
+      gateSlider: 'Confidence gate slider',
       gateLine: 'From 0 to 1. Values outside Less, Normal and More show Custom.',
       apply: 'Apply',
       reset: 'Reset overrides',
@@ -95,9 +99,10 @@ const LOCAL: Record<Language, {
     tabs: 'Tameru 分区',
     loading: '…',
     customName: '自定义',
-    customLine: '当前生效的门槛或策略不属于这四档。选择上面的档位，或调整设置。',
-    customize: '调整设置',
-    customizeLine: '打开通道、策略和置信门槛控制。',
+    customLine: '当前策略或门槛与预设档位不一致。',
+    customize: '自定义',
+    customizeLine: '直接设置通道、策略和置信门槛。',
+    active: '当前',
     tabSettings: '强度',
     settings: {
       intro: '自定义来自当前生效的通道、策略或置信门槛。更改会应用到每个对话。',
@@ -108,6 +113,7 @@ const LOCAL: Record<Language, {
       policy: '何时执行',
       policyLine: '策略只在 beta 通道使用。every-step 是已测试的稳定行为。',
       gate: '置信门槛',
+      gateSlider: '置信门槛滑块',
       gateLine: '范围 0 到 1。不在较少、正常和较多的数值会显示为自定义。',
       apply: '应用',
       reset: '重置覆盖项',
@@ -201,6 +207,7 @@ export function build(language: Language) {
     tabSettings: local.tabSettings,
     customize: local.customize,
     customizeLine: local.customizeLine,
+    active: local.active,
     settings: local.settings,
     aiSees: say(v.views.aiSees),
     original: say(v.views.original),
