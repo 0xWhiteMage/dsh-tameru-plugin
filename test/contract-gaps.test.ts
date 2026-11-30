@@ -17,7 +17,9 @@ test('real managed worker recovers from a rejected request, then a process crash
   await new Promise(resolve => setTimeout(resolve, 100))
   const handles: any[] = []
   const service = { spawn(request: any) {
-    assert.deepEqual(request.argv.slice(1, 3), ['-I', '-B'])
+    // `-S` is part of the isolation: `-I` does not imply it, so `site` would still run a planted `sitecustomize.py` from the bundled
+    // interpreter's own site-packages.
+    assert.deepEqual(request.argv.slice(1, 4), ['-I', '-B', '-S'])
     assert.equal(request.stdio.stderr, 'ignore')
     const handle = ctx.subprocess.spawn(request)
     handles.push(handle)
