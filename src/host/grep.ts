@@ -14,9 +14,9 @@ const BRACE_QUANTIFIER = /^\{(\d+)(?:,(\d*))?\}/
 // A `{n,m}` atom is optional when `n` is 0 and variable-length when `m - n` is large: enough of either
 // partitions a run of matching characters inside one `test` the deadline cannot interrupt.
 const VARIABLE_BRACE_WIDTH = 10
-// Even a narrow `{n,m}` atom is a variable-length slot. The cap is conservative because enough adjacent slots can turn one
-// uninterruptible `test` into seconds of backtracking on a 600-character line.
-const VARIABLE_BRACE_LIMIT = 6
+// Even a narrow `{n,m}` atom is a variable-length slot. Five width-ten slots measured hundreds of milliseconds to
+// seconds inside one uninterruptible `test` on a 600-character line, so the budget check cannot stop them in time.
+const VARIABLE_BRACE_LIMIT = 4
 
 /**
  * True for a regular expression the search will not run: one that can backtrack catastrophically (a back-reference, a look-around,
