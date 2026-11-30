@@ -396,11 +396,11 @@ function StrengthMenu({ current, t, onPick, state, send, problem }: { current: S
   }
   const choose = (id: StrengthId) => { setOpen(false); button.current?.focus(); if (id !== current) onPick(id) }
   const meta = (id: StrengthId) => id === 'off' ? '—' : id === 'less' ? '0.85' : id === 'normal' ? '0.70' : '0.55'
-  const presetGrid = h('div', { className: 'tameru-presets', role: 'group', 'aria-label': t.strengthLabel },
+  const presetGrid = h('div', { key: 'presets', className: 'tameru-presets', role: 'group', 'aria-label': t.strengthLabel },
     ids.map(id => h('button', { key: id, type: 'button', 'data-id': id, className: 'tameru-preset', 'aria-pressed': current === id, onClick: () => choose(id) },
       h('span', { className: 'tameru-presettop' }, h('span', null, h(StrengthMeter, { id }), ' ', t.strengths[id].name), h('small', null, meta(id))),
       h('span', { className: 'tameru-presetline' }, t.strengths[id].line))))
-  const customSection = h('section', { className: 'tameru-custom' },
+  const customSection = h('section', { key: 'custom', className: 'tameru-custom' },
     h('button', { type: 'button', className: 'tameru-customhead', 'aria-expanded': customOpen, 'aria-controls': 'tameru-custom-editor', onClick: () => setCustomOpen(value => !value) },
       h(Icon, { name: 'settings', size: 14 }),
       h('span', { className: 'label' }, t.customize, h('span', { className: 'hint' }, current === 'custom' ? t.strengths.custom.line : t.customizeLine)),
