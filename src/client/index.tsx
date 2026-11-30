@@ -299,21 +299,35 @@ function Settings({ state, t, send, compact = false }: { state: Json; t: Copy; s
   const [policy, setPolicy] = useState(base.policy)
   const [gateText, setGateText] = useState(String(base.gate))
   const [busy, setBusy] = useState(false)
+  const form = useRef<HTMLFormElement | null>(null)
+  const baseKey = [base.shorten, base.channel, base.policy, base.gate].join('|')
+  const previousBaseKey = useRef(baseKey)
+  useEffect(() => {
+    if (previousBaseKey.current === baseKey) return
+    previousBaseKey.current = baseKey
+    setShorten(base.shorten)
+    setChannel(base.channel)
+    setPolicy(base.policy)
+    setGateText(String(base.gate))
+  }, [baseKey, base.shorten, base.channel, base.policy, base.gate])
   const gate = Number(gateText)
   const valid = gateText.trim() !== '' && Number.isFinite(gate) && gate >= 0 && gate <= 1
   const patch = valid ? settingsPatch(base, { shorten, channel, policy, gate }) : {}
   const changed = Object.keys(patch).length > 0
   const finish = () => setBusy(false)
+  const focusSavedControl = () => setTimeout(() => form.current?.querySelector<HTMLElement>('.tameru-gateinput')?.focus())
   const apply = (event?: any) => {
     event?.preventDefault?.()
     if (!valid || !changed || busy) return
+    let failed = false
     setBusy(true)
-    void send(patch, () => {}).then(finish, finish)
+    void send(patch, () => { failed = true }).then(() => { finish(); if (!failed) focusSavedControl() }, finish)
   }
   const reset = () => {
     if (busy) return
+    let failed = false
     setBusy(true)
-    void send({ shorten: null, channel: null, policy: null, minConfidence: null }, () => {}).then(finish, finish)
+    void send({ shorten: null, channel: null, policy: null, minConfidence: null }, () => { failed = true }).then(() => { finish(); if (!failed) focusSavedControl() }, finish)
   }
   const choice = (values: string[], current: string, pick: (value: string) => void, label: string, policies = false, disabled: (value: string) => boolean = () => false) =>
     h('span', { className: `tameru-choice${policies ? ' policies' : ''}`, role: 'group', 'aria-label': label },
@@ -321,7 +335,7 @@ function Settings({ state, t, send, compact = false }: { state: Json; t: Copy; s
   const row = (name: string, line: string, control: any) =>
     h('div', { className: 'tameru-setting' }, h('span', { className: 'text' }, h('span', { className: 'name' }, name), h('span', { className: 'line' }, line)), control)
 
-  return h('form', { className: `tameru-settings${compact ? ' compact' : ''}`, onSubmit: apply },
+  return h('form', { ref: form, className: `tameru-settings${compact ? ' compact' : ''}`, onSubmit: apply },
     compact ? null : h('div', { className: 'tameru-line' }, t.settings.intro),
     row(t.settings.shortening, t.settings.shorteningLine,
       h('input', { type: 'checkbox', checked: shorten, 'aria-label': t.settings.shortening, onChange: (e: any) => setShorten(!!e.target.checked) })),
@@ -350,8 +364,6 @@ function StrengthMenu({ current, t, onPick, state, send, problem }: { current: S
   const button = useRef<HTMLButtonElement | null>(null)
   const menu = useRef<HTMLDivElement | null>(null)
   const effective = state?.effective ?? {}
-  const settingsKey = [effective.shorten, effective.channel, effective.policy, effective.minConfidence].join('|')
-  const previousSettingsKey = useRef(settingsKey)
   const anchored = useAnchor(open, button, MENU_WIDTH, 6, true)
   const close = useCallback(() => setOpen(false), [])
   useDismiss(open, [button, menu], close)
@@ -362,17 +374,6 @@ function StrengthMenu({ current, t, onPick, state, send, problem }: { current: S
     const target = current === 'custom' ? menu.current?.querySelector<HTMLElement>('.tameru-customhead') : menu.current?.querySelector<HTMLElement>(`.tameru-preset[data-id="${current}"]`)
     target?.focus()
   }, [open, !!anchored])
-  useEffect(() => {
-    if (previousSettingsKey.current === settingsKey) return
-    previousSettingsKey.current = settingsKey
-    if (!open) return
-    const active = document.activeElement
-    if (active instanceof HTMLElement && menu.current?.contains(active)) return
-    const target = menu.current?.querySelector<HTMLElement>('.tameru-gateinput')
-      ?? menu.current?.querySelector<HTMLElement>('.tameru-customhead')
-      ?? menu.current?.querySelector<HTMLElement>(`.tameru-preset[data-id="${current}"]`)
-    target?.focus()
-  }, [settingsKey, open, current])
   const ids: StrengthId[] = ['off', 'less', 'normal', 'more']
   const onPanelKey = (e: any) => {
     if (e.key === 'Escape') { e.preventDefault(); setOpen(false); button.current?.focus(); return }
@@ -405,7 +406,7 @@ function StrengthMenu({ current, t, onPick, state, send, problem }: { current: S
       h('span', { className: 'label' }, t.customize, h('span', { className: 'hint' }, current === 'custom' ? t.strengths.custom.line : t.customizeLine)),
       current === 'custom' ? h('span', { className: 'tameru-active' }, t.active) : null,
       h('span', { className: `chev${customOpen ? ' open' : ''}` }, h(Icon, { name: 'down', size: 12 }))),
-    customOpen ? h('div', { id: 'tameru-custom-editor', className: 'tameru-custombody' }, h(Settings, { key: settingsKey, state, t, send, compact: true })) : null)
+    customOpen ? h('div', { id: 'tameru-custom-editor', className: 'tameru-custombody' }, h(Settings, { state, t, send, compact: true })) : null)
   return h(Fragment, null,
     h('button', { ref: button, id: 'tameru-strength', type: 'button', className: `tameru-strength${current === 'custom' ? ' custom' : ''}`, 'aria-haspopup': 'dialog', 'aria-expanded': open, 'aria-label': `${t.strengthLabel}: ${t.strengths[current].name}`,
       onClick: () => setOpen(value => !value), onKeyDown: (e: any) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setOpen(true) } } },
@@ -530,17 +531,6 @@ function Bar(props: Json) {
   const pinCount = live ? pinsOf(state).length : 0
   const viewed = viewing === null ? undefined : [...shortened, ...kept].find(item => item.ref === viewing)
   const tabs: TabId[] = ['results', 'pins', 'settings']
-  const settingsKey = live && state?.effective ? [state.effective.shorten, state.effective.channel, state.effective.policy, state.effective.minConfidence].join('|') : 'none'
-  const previousCardSettingsKey = useRef(settingsKey)
-  useEffect(() => {
-    if (previousCardSettingsKey.current === settingsKey) return
-    previousCardSettingsKey.current = settingsKey
-    if (!open || tab !== 'settings') return
-    const active = document.activeElement
-    if (active instanceof HTMLElement && cardRef.current?.contains(active)) return
-    cardRef.current?.querySelector<HTMLElement>('.tameru-gateinput')?.focus()
-  }, [settingsKey, open, tab])
-
   const problemLine = status.tone === 'problem' && live || status.key === 'notConnected' || status.key === 'notRunning' || status.key === 'notRunningRetrying'
     ? h('div', { className: 'tameru-line problem' }, h(Icon, { name: 'warn', size: 13 }), h('span', null,
         status.key === 'notRunning' ? t.problems.notRunning : status.key === 'notRunningRetrying' ? t.problems.notRunningRetrying : status.key === 'notConnected' ? t.problems.notConnected : t.problems.problem,
@@ -588,7 +578,7 @@ function Bar(props: Json) {
               !state ? h('div', { className: 'tameru-line' }, failed ? t.unreachable : t.loading) : h(Fragment, null,
                 problemLine,
                 tab === 'settings'
-                  ? (live && state!.effective ? h(Settings, { key: settingsKey, state, t, send }) : null)
+                  ? (live && state!.effective ? h(Settings, { state, t, send }) : null)
                   : tab === 'pins' && live ? h(Pins, { state, sessionId: sessionId!, refresh: () => void load(undefined, true), t, onProblem: raw => setProblem({ kind: 'pins', raw }) })
                     : h(Fragment, null, notice ? h('div', { className: 'tameru-line', role: 'status' }, notice) : null, results,
                         live && state!.effective ? h('div', { className: 'tameru-line tameru-effective' }, t.effectiveLine(state!.effective)) : null))))),
