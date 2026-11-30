@@ -31,17 +31,17 @@ const SECRET_SHAPES: RegExp[] = [
   /\b(?:password|passwd|passphrase|secret|api[_-]?key|token)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}')/i,
 ]
 
-const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/i
+const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
 
 /** Passphrases are often ordinary words, so the unquoted form needs length or credential-looking characters; quoted multi-word values are credential-shaped even when plain. This keeps instructions about generating a passphrase pin-able while refusing plausible passphrase values. */
 function passphraseAssignment(text: string): boolean {
-  const match = PASSPHRASE_ASSIGNMENT.exec(text)
-  if (!match) return false
-  const raw = match[1]
-  const quoted = raw.startsWith('"') || raw.startsWith("'")
-  const value = quoted ? raw.slice(1, -1) : raw
-  if (value.length < 8) return false
-  return quoted || value.length >= 12 || /[0-9A-Z]|[^A-Za-z0-9]/.test(value)
+  for (const match of text.matchAll(PASSPHRASE_ASSIGNMENT)) {
+    const raw = match[1]
+    const quoted = raw.startsWith('"') || raw.startsWith("'")
+    const value = quoted ? raw.slice(1, -1) : raw
+    if (value.length >= 8 && (quoted || value.length >= 12 || /[0-9A-Z]|[^A-Za-z0-9]/.test(value))) return true
+  }
+  return false
 }
 
 export const HIDDEN_REFUSAL = 'That line holds invisible characters (such as bidi controls or Unicode tags) that the model would read but you would not see, so it was not pinned.'
