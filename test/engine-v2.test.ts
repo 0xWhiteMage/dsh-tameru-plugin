@@ -256,5 +256,5 @@ test('anchor_errors on a million characters stays inside the per-request deadlin
   // revision (~17.8 s for the pair locally). The two requests together have ~54 s of
   // production allowance; keep the ceiling below that without depending on scheduler noise
   // from the otherwise parallel test files.
-  assert.ok(ms < 40_000, `both calls together took ${ms} ms; the two production requests have a ~54 s combined allowance`)
+  assert.ok(ms < 30_000, `both calls together took ${ms} ms`)
 })
