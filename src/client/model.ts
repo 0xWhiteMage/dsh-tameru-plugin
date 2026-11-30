@@ -30,10 +30,11 @@ export function strengthOf(effective: Json | null | undefined): StrengthLabel | 
 /** True when the host says the beta channel is in force. */
 export const isBeta = (effective: Json | null | undefined): boolean => effective?.channel === 'beta'
 
-/** The settings change that puts a strength in force. Any strength but Off also switches shortening back on. */
+/** The settings change that puts a strength in force. Any strength but Off also switches shortening back on and forces `every-step`:
+ *  without the policy a beta trigger policy would leave the picked strength resolving as Custom. */
 export function strengthPatch(id: StrengthId): Json {
   const strength = STRENGTHS.find(candidate => candidate.id === id)
-  return strength && 'minConfidence' in strength ? { shorten: true, minConfidence: strength.minConfidence } : { shorten: false }
+  return strength && 'minConfidence' in strength ? { shorten: true, policy: 'every-step', minConfidence: strength.minConfidence } : { shorten: false }
 }
 
 export type Tone = 'idle' | 'working' | 'off' | 'problem'
@@ -123,12 +124,13 @@ const storeOf = (): Store | undefined => {
   }
 }
 
-export type TabId = 'results' | 'pins'
+export type TabId = 'results' | 'pins' | 'settings'
 
 /** The chosen tab is remembered; whether the card is open is not. Every read and write is guarded: the bar works without storage. */
 export function readTab(store: Store | undefined = storeOf()): TabId {
   try {
-    return store?.getItem(TAB_KEY) === 'pins' ? 'pins' : 'results'
+    const tab = store?.getItem(TAB_KEY)
+    return tab === 'pins' || tab === 'settings' ? tab : 'results'
   } catch {
     return 'results'
   }

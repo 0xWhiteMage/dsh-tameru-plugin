@@ -138,7 +138,7 @@ test('the plugin\'s copies of the shared vocabulary and drawings equal the engin
 // shows up here instead of in the user's Harness. Effects are not run; open surfaces get a fixed anchor.
 function renderBar(options: {
   primitives: Record<string, unknown>; state?: Record<string, unknown>; props?: Record<string, unknown>
-  lang?: string; openTab?: 'results' | 'pins'; menuOpen?: boolean; fetch?: typeof fetch
+  lang?: string; openTab?: 'results' | 'pins' | 'settings'; menuOpen?: boolean; fetch?: typeof fetch
 }): any {
   const document = { documentElement: { lang: options.lang ?? 'en' }, body: {}, createElement: () => ({ setAttribute() {}, remove() {} }), head: { appendChild() {} } }
   const anchor = { left: 12, bottom: 100, width: 264, maxHeight: 360 }
@@ -292,7 +292,7 @@ test('the context ring fills from the Harness projection but uses the plugin act
   assert.equal(find(ring, n => n.type === 'line').length, 0)
 })
 
-test('the strength menu checks the current preset, and Off patches only shortening', () => {
+test('the strength menu checks the current preset, forces every-step for a gate preset, and Off patches only shortening', () => {
   const requests: unknown[] = []
   const fetch: typeof globalThis.fetch = async (url, init) => {
     requests.push([url, init?.method, JSON.parse(String(init?.body))])
@@ -310,6 +310,11 @@ test('the strength menu checks the current preset, and Off patches only shorteni
   assert.deepEqual(requests, [], 'picking the active preset does not rewrite settings')
   options[0].props.onClick()
   assert.deepEqual(requests, [['api/tameru', 'POST', { endpoint: 'settings', payload: { patch: { shorten: false } } }]])
+  options[1].props.onClick()
+  assert.deepEqual(requests[1], ['api/tameru', 'POST', { endpoint: 'settings', payload: { patch: { shorten: true, policy: 'every-step', minConfidence: 0.85 } } }], 'a gate preset also leaves beta trigger policies')
+  const [customize] = find(menu, n => n.props?.role === 'menuitem')
+  assert.ok(customize, 'the menu has a way to the custom settings controls')
+  assert.match(textOf(customize), /Customize/)
 })
 
 test('the strength menu shows a custom value as checked but disabled', {}, () => {
@@ -319,6 +324,28 @@ test('the strength menu shows a custom value as checked but disabled', {}, () =>
   assert.ok(current, 'the Custom setting on the trigger has no checked item in the menu')
   assert.match(textOf(current), /Custom/)
   assert.equal(current.props.disabled, true)
+})
+
+test('the settings tab exposes the custom channel, policy and gate controls without hiding the state in force', () => {
+  const state = { ...liveState, effective: { ...liveState.effective, channel: 'beta', policy: 'at-trigger', minConfidence: 0 } }
+  const bar = renderBar({ primitives: {}, state, openTab: 'settings' })
+  const [card] = find(bar, n => n.props?.role === 'dialog')
+  const text = textOf(card)
+  assert.match(text, /Custom comes from the channel, policy or confidence gate in force/)
+  assert.match(text, /Shortening/)
+  assert.match(text, /Channel/)
+  assert.match(text, /When to act/)
+  assert.match(text, /Confidence gate/)
+  assert.match(text, /Beta channel · policy at-trigger · confidence gate 0\.00/)
+  assert.deepEqual(find(card, n => n.type === 'button' && n.props['aria-pressed'] === true).map(textOf), ['beta', 'at-trigger'])
+  const [gate] = find(card, n => n.type === 'input' && n.props.type === 'number')
+  assert.equal(gate.props.value, '0')
+  assert.equal(gate.props.min, 0)
+  assert.equal(gate.props.max, 1)
+  assert.equal(gate.props.step, 'any', 'a custom gate is continuous, not limited to preset-sized increments')
+  const [apply] = find(card, n => n.type === 'button' && n.props.type === 'submit')
+  assert.equal(apply.props.disabled, true, 'an untouched form does not rewrite settings')
+  assert.equal(find(card, n => n.type === 'select').length, 0)
 })
 
 test('queued rows cannot send another hold, while kept rows offer unkeep on the same reference', () => {

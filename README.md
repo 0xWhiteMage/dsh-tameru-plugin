@@ -45,6 +45,8 @@ Removing it leaves `<Harness home>/tameru/` (pins and settings) — `/tameru pur
 
 Two channels. **`stable` (the default) runs the incumbent behaviour**: `every-step`, confidence gate 0.7 (Normal), activation 0.75, share 0.35, newest 4 protected, 6,000-char minimum, 24 per pass. **`beta`** honours `policy`; unset, it runs the unconfirmed `at-trigger` candidate. The bar shows a **Beta** badge on beta, and the card's last line names the channel, policy and gate in force.
 
+The strength menu's Less, Normal and More choices force `policy: every-step` as well as their gate, so a beta trigger policy cannot leave the chosen preset stuck on **Custom**. The menu's **Customize** item opens the card's **Strength** tab, where shortening, channel, policy and the confidence gate can be changed or reset.
+
 This table is generated from `src/shared/settings-table.ts` (a test fails if it drifts):
 
 | Setting | Default | Range | Channel | Meaning |

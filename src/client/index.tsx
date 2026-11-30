@@ -60,6 +60,7 @@ const STYLE = `
 .tameru-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .tameru-card, .tameru-menu { position: fixed; z-index: 1100; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--dsw-radius-lg, 12px); background: var(--dsw-specific-menu, Canvas); backdrop-filter: var(--dsw-menu-backdrop-filter);
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l1); box-shadow: var(--dsw-elevation-prominent); cursor: default; }
+.tameru-card { container-type: inline-size; }
 .tameru-head { flex: none; display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--t-line); }
 .tameru-tabs { display: flex; gap: 4px; }
 .tameru-tab { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; min-width: 44px; padding: 0 10px; border-radius: 999px; color: var(--t-fg3); font-variant-numeric: tabular-nums; }
@@ -105,6 +106,27 @@ const STYLE = `
 .tameru-item:hover, .tameru-item:focus-visible { background: var(--t-hover); } .tameru-item .check { flex: none; width: 14px; margin-top: 3px; color: var(--t-fg1); }
 .tameru-item .name { display: block; color: var(--t-fg1); font-weight: 500; } .tameru-item .line { display: block; font-size: var(--t-fs-s); line-height: var(--t-lh-s); color: var(--t-fg3); }
 .tameru-scope { margin: 4px 8px 2px; padding-top: 6px; border-top: 1px solid var(--t-line); font-size: var(--t-fs-s); line-height: var(--t-lh-s); color: var(--t-fg3); }
+.tameru-settings { padding-top: 2px; }
+.tameru-setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; margin: 0 8px 12px; }
+.tameru-setting .text { min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; } .tameru-setting .name { color: var(--t-fg1); font-weight: 500; }
+.tameru-setting .line { font-size: var(--t-fs-s); line-height: var(--t-lh-s); color: var(--t-fg3); overflow-wrap: anywhere; }
+.tameru-choice { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 250px; }
+.tameru-choice button { min-height: 26px; padding: 0 9px; border: 1px solid var(--t-line); border-radius: 999px; color: var(--t-fg3); font-size: var(--t-fs-s); line-height: var(--t-lh-s); }
+.tameru-choice button:hover { color: var(--t-fg1); } .tameru-choice button[aria-pressed="true"] { border-color: var(--t-accent); color: var(--t-fg1); background: var(--t-hover); }
+.tameru-choice.policies { width: 220px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tameru-choice.policies button { font-family: var(--t-mono); }
+.tameru-gateinput { width: 82px; min-height: 28px; border: 1px solid var(--t-line); border-radius: 8px; padding: 0 8px; font: inherit; color: var(--t-fg1); background: transparent; }
+.tameru-settings input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--t-accent); }
+.tameru-actions { display: flex; align-items: center; gap: 8px; margin: 2px 8px 8px; }
+.tameru-action { min-height: 28px; padding: 0 11px; border: 1px solid var(--t-line); border-radius: 999px; color: var(--t-fg2); font-size: var(--t-fs-s); line-height: var(--t-lh-s); }
+.tameru-action:hover:not(:disabled) { color: var(--t-fg1); background: var(--t-hover); } .tameru-action.primary { border-color: var(--t-accent); background: var(--t-accent); color: white; }
+.tameru-action.primary:disabled { border-color: var(--t-line); background: transparent; color: var(--t-fg3); }
+.tameru-action:disabled { opacity: .55; cursor: default; }
+@container (max-width: 390px) {
+  .tameru-setting { grid-template-columns: 1fr; }
+  .tameru-choice { justify-content: flex-start; max-width: none; }
+  .tameru-choice.policies { width: 100%; }
+}
 `
 
 function installStyle(): () => void {
@@ -237,7 +259,62 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
     h('div', { className: 'tameru-line', style: { margin: '6px 8px 0' } }, t.pinsWarning))
 }
 
-function StrengthMenu({ current, t, onPick }: { current: StrengthId | 'custom'; t: Copy; onPick: (id: StrengthId) => void }) {
+function Settings({ state, t, send }: { state: Json; t: Copy; send: (patch: Json, revert: () => void) => Promise<void> }) {
+  const effective = state.effective ?? {}
+  const base = {
+    shorten: effective.shorten !== false,
+    channel: effective.channel === 'beta' ? 'beta' : 'stable',
+    policy: typeof effective.policy === 'string' ? effective.policy : 'every-step',
+    gate: typeof effective.minConfidence === 'number' ? effective.minConfidence : 0.7,
+  }
+  const [shorten, setShorten] = useState(base.shorten)
+  const [channel, setChannel] = useState(base.channel)
+  const [policy, setPolicy] = useState(base.policy)
+  const [gateText, setGateText] = useState(String(base.gate))
+  const [busy, setBusy] = useState(false)
+  const gate = Number(gateText)
+  const valid = gateText.trim() !== '' && Number.isFinite(gate) && gate >= 0 && gate <= 1
+  const patch: Json = {}
+  if (shorten !== base.shorten) patch.shorten = shorten
+  if (channel !== base.channel) patch.channel = channel
+  if (policy !== base.policy) patch.policy = policy
+  if (valid && Math.abs(gate - base.gate) > 1e-9) patch.minConfidence = gate
+  const changed = Object.keys(patch).length > 0
+  const finish = () => setBusy(false)
+  const apply = (event?: any) => {
+    event?.preventDefault?.()
+    if (!valid || !changed || busy) return
+    setBusy(true)
+    void send(patch, () => {}).then(finish, finish)
+  }
+  const reset = () => {
+    if (busy) return
+    setBusy(true)
+    void send({ shorten: null, channel: null, policy: null, minConfidence: null }, () => {}).then(finish, finish)
+  }
+  const choice = (values: string[], current: string, pick: (value: string) => void, label: string, policies = false) =>
+    h('span', { className: `tameru-choice${policies ? ' policies' : ''}`, role: 'group', 'aria-label': label },
+      values.map(value => h('button', { key: value, type: 'button', 'aria-pressed': current === value, onClick: () => pick(value) }, value)))
+  const row = (name: string, line: string, control: any) =>
+    h('div', { className: 'tameru-setting' }, h('span', { className: 'text' }, h('span', { className: 'name' }, name), h('span', { className: 'line' }, line)), control)
+
+  return h('form', { className: 'tameru-settings', onSubmit: apply },
+    h('div', { className: 'tameru-line' }, t.settings.intro),
+    row(t.settings.shortening, t.settings.shorteningLine,
+      h('input', { type: 'checkbox', checked: shorten, 'aria-label': t.settings.shortening, onChange: (e: any) => setShorten(!!e.target.checked) })),
+    row(t.settings.channel, t.settings.channelLine, choice(['stable', 'beta'], channel, setChannel, t.settings.channel)),
+    row(t.settings.policy, t.settings.policyLine, choice(['every-step', 'at-trigger', 'hybrid', 'plan'], policy, setPolicy, t.settings.policy, true)),
+    row(t.settings.gate, t.settings.gateLine,
+      h('input', { className: 'tameru-gateinput', type: 'number', min: 0, max: 1, step: 'any', value: gateText, 'aria-label': t.settings.gate, onChange: (e: any) => setGateText(e.target.value) })),
+    !valid ? h('div', { className: 'tameru-line problem', role: 'alert' }, h(Icon, { name: 'warn', size: 13 }), t.settings.invalid) : null,
+    h('div', { className: 'tameru-actions' },
+      h('button', { type: 'submit', className: 'tameru-action primary', disabled: busy || !valid || !changed }, t.settings.apply),
+      h('button', { type: 'button', className: 'tameru-action', disabled: busy, onClick: reset }, t.settings.reset)),
+    h('div', { className: 'tameru-line' }, h('small', null, t.settings.resetLine)),
+    h('div', { className: 'tameru-line tameru-effective' }, t.effectiveLine(effective)))
+}
+
+function StrengthMenu({ current, t, onPick, onCustomize }: { current: StrengthId | 'custom'; t: Copy; onPick: (id: StrengthId) => void; onCustomize: () => void }) {
   const [open, setOpen] = useState(false)
   const button = useRef<HTMLButtonElement | null>(null)
   const menu = useRef<HTMLDivElement | null>(null)
@@ -246,13 +323,13 @@ function StrengthMenu({ current, t, onPick }: { current: StrengthId | 'custom'; 
   useDismiss(open, [button, menu], close)
   useEffect(() => {
     if (!open || !anchored) return
-    const items = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])]
+    const items = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]') ?? [])]
     // the checked item may be disabled (Custom): then focus the first enabled one so arrow keys reach onMenuKey
     ;(items.find(item => item.getAttribute('aria-checked') === 'true' && !item.hasAttribute('disabled')) ?? items.find(item => !item.hasAttribute('disabled')))?.focus()
   }, [open, !!anchored])
   const ids: Array<StrengthId | 'custom'> = ['off', 'less', 'normal', 'more', ...(current === 'custom' ? ['custom' as const] : [])]
   const onMenuKey = (e: any) => {
-    const items = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]:not([disabled])') ?? [])]
+    const items = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]:not([disabled]), [role="menuitem"]:not([disabled])') ?? [])]
     const at = items.indexOf(document.activeElement as HTMLElement)
     const move = (index: number) => { e.preventDefault(); items[(index + items.length) % items.length]?.focus() }
     if (e.key === 'ArrowDown') move(at + 1)
@@ -274,6 +351,8 @@ function StrengthMenu({ current, t, onPick }: { current: StrengthId | 'custom'; 
           return h('button', { key: id, type: 'button', role: 'menuitemradio', 'aria-checked': current === id, className: 'tameru-item', disabled: id === 'custom', tabIndex: -1, onClick: () => id !== 'custom' && choose(id as StrengthId) },
             h('span', { className: 'check' }, current === id ? h(Icon, { name: 'check' }) : null), h('span', null, h('span', { className: 'name' }, entry.name), h('span', { className: 'line' }, entry.line)))
         }),
+        h('button', { type: 'button', role: 'menuitem', className: 'tameru-item', tabIndex: -1, onClick: () => { setOpen(false); button.current?.focus(); onCustomize() } },
+          h('span', { className: 'check' }, h(Icon, { name: 'settings' })), h('span', null, h('span', { className: 'name' }, t.customize), h('span', { className: 'line' }, t.customizeLine))),
         h('div', { className: 'tameru-scope' }, t.scopeAll)),
       document.body) : null)
 }
@@ -357,7 +436,7 @@ function Bar(props: Json) {
     if (open && tab === next && viewing === null) { close(); return }
     setTab(next); writeTab(next); setViewing(null); setNotice(''); setOpen(true)
   }
-  const goBack = (id: string) => { close(); setTimeout(() => document.getElementById(id)?.focus(), 0) }
+  const goBack = (id: string) => { close(); setTimeout(() => (document.getElementById(id) ?? document.getElementById('tameru-strength'))?.focus(), 0) }
 
   const act = async (op: string, ref: number) => {
     if (!sessionId) return
@@ -385,7 +464,8 @@ function Bar(props: Json) {
   const { shortened, kept } = groupsOf(state)
   const pinCount = live ? pinsOf(state).length : 0
   const viewed = viewing === null ? undefined : [...shortened, ...kept].find(item => item.ref === viewing)
-  const tabs: TabId[] = ['results', 'pins']
+  const tabs: TabId[] = ['results', 'pins', 'settings']
+  const settingsKey = live && state?.effective ? [state.effective.shorten, state.effective.channel, state.effective.policy, state.effective.minConfidence].join('|') : 'none'
 
   const problemLine = status.tone === 'problem' && live || status.key === 'notConnected' || status.key === 'notRunning' || status.key === 'notRunningRetrying'
     ? h('div', { className: 'tameru-line problem' }, h(Icon, { name: 'warn', size: 13 }), h('span', null,
@@ -402,7 +482,7 @@ function Bar(props: Json) {
         [...kept].reverse().map(item => h(Row, { key: item.ref, item, t, act, open: () => setViewing(item.ref) })))
 
   const onCardKey = (e: any) => {
-    if (e.key === 'Escape') { setTimeout(() => document.getElementById(`tameru-launch-${tab}`)?.focus(), 0); return }
+    if (e.key === 'Escape') { setTimeout(() => (document.getElementById(`tameru-launch-${tab}`) ?? document.getElementById('tameru-strength'))?.focus(), 0); return }
     if (e.key !== 'Tab') return
     const items = focusables(cardRef.current)
     const edge = e.shiftKey ? items[0] : items[items.length - 1]
@@ -417,23 +497,27 @@ function Bar(props: Json) {
             h('div', { className: 'tameru-head' },
               h('div', { className: 'tameru-tabs', role: 'tablist', 'aria-label': t.tabsLabel },
                 tabs.map(id => {
-                  const count = id === 'pins' ? pinCount : shortened.length
-                  const word = id === 'pins' ? t.tabPins : t.tabShortened
+                  const count = id === 'pins' ? pinCount : id === 'results' ? shortened.length : null
+                  const word = id === 'pins' ? t.tabPins : id === 'settings' ? t.tabSettings : t.tabShortened
+                  const icon = id === 'pins' ? 'pin' as const : id === 'settings' ? 'settings' as const : 'list' as const
                   return h('button', { key: id, type: 'button', id: `tameru-tab-${id}`, role: 'tab', className: 'tameru-tab', 'aria-selected': tab === id, 'aria-controls': 'tameru-tabpanel', tabIndex: tab === id ? 0 : -1,
                     onKeyDown: (e: any) => {
-                      const next = e.key === 'ArrowRight' || e.key === 'ArrowLeft' ? tabs[(tabs.indexOf(id) + 1) % tabs.length] : e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs[tabs.length - 1] : undefined
+                      const delta = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
+                      const next = delta !== 0 ? tabs[(tabs.indexOf(id) + delta + tabs.length) % tabs.length] : e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs[tabs.length - 1] : undefined
                       if (next) { e.preventDefault(); setTab(next); writeTab(next); document.getElementById(`tameru-tab-${next}`)?.focus() }
                     },
-                    onClick: () => { setTab(id); writeTab(id) } }, h(Icon, { name: id === 'pins' ? 'pin' : 'list' }), h('span', null, word), h('span', null, String(count)))
+                    onClick: () => { setTab(id); writeTab(id) } }, h(Icon, { name: icon }), h('span', null, word), count === null ? null : h('span', null, String(count)))
                 })),
               h('span', { className: 'tameru-grow' }),
               h(IconButton, { icon: 'close', label: t.close, onClick: () => goBack(`tameru-launch-${tab}`) })),
             h('div', { className: 'tameru-body', role: 'tabpanel', id: 'tameru-tabpanel', 'aria-labelledby': `tameru-tab-${tab}` },
               !state ? h('div', { className: 'tameru-line' }, failed ? t.unreachable : t.loading) : h(Fragment, null,
                 problemLine,
-                tab === 'pins' && live ? h(Pins, { state, sessionId: sessionId!, refresh: () => void load(undefined, true), t, onProblem: raw => setProblem({ kind: 'pins', raw }) })
-                  : h(Fragment, null, notice ? h('div', { className: 'tameru-line', role: 'status' }, notice) : null, results,
-                      live && state!.effective ? h('div', { className: 'tameru-line tameru-effective' }, t.effectiveLine(state!.effective)) : null))))),
+                tab === 'settings'
+                  ? (live && state!.effective ? h(Settings, { key: settingsKey, state, t, send }) : null)
+                  : tab === 'pins' && live ? h(Pins, { state, sessionId: sessionId!, refresh: () => void load(undefined, true), t, onProblem: raw => setProblem({ kind: 'pins', raw }) })
+                    : h(Fragment, null, notice ? h('div', { className: 'tameru-line', role: 'status' }, notice) : null, results,
+                        live && state!.effective ? h('div', { className: 'tameru-line tameru-effective' }, t.effectiveLine(state!.effective)) : null))))),
     document.body) : null
 
   const fullParts = gauge ? t.full(gauge.percent) : null
@@ -454,7 +538,7 @@ function Bar(props: Json) {
         h('span', { className: 'tameru-sep', 'aria-hidden': true }),
         h('div', { className: 'tameru-controls' },
           beta ? h(Tip, { label: t.betaTip }, h('span', { className: 'tameru-beta' }, t.beta)) : null,
-          strength !== null ? h(StrengthMenu, { current: strength, t, onPick: pick }) : null,
+          strength !== null ? h(StrengthMenu, { current: strength, t, onPick: pick, onCustomize: () => launch('settings') }) : null,
           h('button', { type: 'button', id: 'tameru-launch-results', className: `tameru-launch${open && tab === 'results' ? ' on' : ''}`, 'aria-expanded': open && tab === 'results', 'aria-controls': open ? 'tameru-card' : undefined, 'aria-label': `${t.tabShortened}, ${shortened.length}`, onKeyDown: launcherKey('results'), onClick: () => launch('results') },
             h(Icon, { name: 'list' }), String(shortened.length)),
           h('button', { type: 'button', id: 'tameru-launch-pins', className: `tameru-launch${open && tab === 'pins' ? ' on' : ''}`, 'aria-expanded': open && tab === 'pins', 'aria-controls': open ? 'tameru-card' : undefined, 'aria-label': `${t.tabPins}, ${pinCount}`, onKeyDown: launcherKey('pins'), onClick: () => launch('pins') },
