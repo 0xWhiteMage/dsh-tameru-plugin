@@ -58,7 +58,10 @@ export function refusal(text: string): string | undefined {
 
 /** One line, no control characters: what is stored and shown. */
 export function clean(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(new RegExp(`[${String.fromCharCode(0x2028, 0x2029)}]`, 'g'), ' ').replace(/\s+/g, ' ').trim()
+  // C1 (U+0080-U+009F) is neither C0 nor default-ignorable, so it slipped through both checks. U+0085 is a mandatory line break: a
+  // single "line" pin holding one is read by the model as two, the second able to start with a forged "## Pinned by the user (Tameru)"
+  // header or its own "2." item. Both blocks fold to a space, so what is stored is one line in every reader.
+  return text.replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, ' ').replace(new RegExp(`[${String.fromCharCode(0x2028, 0x2029)}]`, 'g'), ' ').replace(/\s+/g, ' ').trim()
 }
 
 function addTo(pins: string[], raw: string): PinResult {

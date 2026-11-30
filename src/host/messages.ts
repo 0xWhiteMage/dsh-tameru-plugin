@@ -49,11 +49,16 @@ const SPILL_NOTICE = ' Full formatted result stored at: '
 // them: one emoji or text presentation selector right after an emoji (after a digit, # or * only as part of a keycap), a joiner between
 // two emoji, and a (non-)joiner between two letters or marks of a script other than Latin, Greek or Cyrillic. Every other selector counts,
 // ideographic ones included: 240 of them after any ideograph would carry a byte apiece, so a rare glyph variant is lost instead.
+//
+// The C1 block (U+0080 to U+009F) is added as well. Its characters are neither C0 nor default-ignorable, so neither check saw them, yet
+// U+0085 is a mandatory line break under UAX #14 and U+009B is an 8-bit CSI: a pin or a trail line holding one reads as two lines to the
+// model (or drives a terminal) while a person sees one. That is the whole point of this check, so every C1 character counts.
 const VS = '[\\ufe0e\\ufe0f]'
 const WORD = '(?:(?![\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{Script=Inherited}\\p{Script=Common}])[\\p{L}\\p{M}])'
 const EMOJI = '[\\p{Extended_Pictographic}\\p{Emoji_Modifier}]'
 const HIDDEN = [
   '(?![\\u200c\\u200d\\ufe0e\\ufe0f])\\p{Default_Ignorable_Code_Point}',
+  '[\\u0080-\\u009f]',
   `(?<!\\p{Emoji})${VS}|(?<=[#*0-9])${VS}(?!\\u20e3)`,
   `(?<!${WORD})\\u200c|\\u200c(?!${WORD})`,
   `\\u200d(?!(?<=${EMOJI}${VS}?\\u200d)${EMOJI}|(?<=${WORD}\\u200d)${WORD})`,
