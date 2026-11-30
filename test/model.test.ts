@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinsOf, readTab, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
+import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
 
 const state = (extra: Record<string, unknown> = {}) => ({
   live: true,
@@ -134,4 +134,11 @@ test('the chosen tab is remembered, optional, and survives a broken store; wheth
   const broken = { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') } }
   assert.equal(readTab(broken), 'results')
   assert.doesNotThrow(() => writeTab('results', broken))
+})
+
+test('a channel switch writes every displayed strength setting, while other edits stay sparse', () => {
+  const stable = { shorten: true, channel: 'stable', policy: 'every-step', gate: 0.7 }
+  assert.deepEqual(settingsPatch(stable, { ...stable, channel: 'beta' }), { shorten: true, channel: 'beta', policy: 'every-step', minConfidence: 0.7 }, 'the applied beta configuration is the one the controls displayed')
+  assert.deepEqual(settingsPatch(stable, { ...stable, gate: 0.62 }), { minConfidence: 0.62 })
+  assert.deepEqual(settingsPatch(stable, stable), {})
 })

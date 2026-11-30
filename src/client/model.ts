@@ -37,6 +37,18 @@ export function strengthPatch(id: StrengthId): Json {
   return strength && 'minConfidence' in strength ? { shorten: true, policy: 'every-step', minConfidence: strength.minConfidence } : { shorten: false }
 }
 
+export type StrengthSettings = { shorten: boolean; channel: string; policy: string; gate: number }
+
+/** A channel switch rewrites every displayed control: beta/stable supply different defaults for unset policy and gate, so a sparse patch would not apply the configuration the user saw. Otherwise write only the control that changed. */
+export function settingsPatch(base: StrengthSettings, next: StrengthSettings): Json {
+  if (next.channel !== base.channel) return { shorten: next.shorten, channel: next.channel, policy: next.policy, minConfidence: next.gate }
+  const patch: Json = {}
+  if (next.shorten !== base.shorten) patch.shorten = next.shorten
+  if (next.policy !== base.policy) patch.policy = next.policy
+  if (Math.abs(next.gate - base.gate) > 1e-9) patch.minConfidence = next.gate
+  return patch
+}
+
 export type Tone = 'idle' | 'working' | 'off' | 'problem'
 export type Status = {
   key: 'loading' | 'notConnected' | 'notRunning' | 'notRunningRetrying' | 'problem' | 'waiting' | 'off' | 'shortened' | 'keptOnly' | 'idleUntil' | 'idle'

@@ -3,7 +3,7 @@
 // move. The rules are docs/PLUGIN-UI.md in the engine repository, shared with the Hermes plugin. Every class is `tameru-*`.
 import { createPortal } from 'react-dom'
 import { Component, useCallback, useEffect, useRef, useState } from 'react'
-import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, readTab, sizeCells, statusOf, strengthOf, strengthPatch, writeTab, type Json, type StrengthId, type TabId } from './model.ts'
+import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab, type Json, type StrengthId, type TabId } from './model.ts'
 import { copy, type Copy } from './text.ts'
 import { Drawn, Fragment, Icon, Ring, Tip, focusables, h, useAnchor, useDismiss } from './ui.ts'
 
@@ -274,11 +274,7 @@ function Settings({ state, t, send }: { state: Json; t: Copy; send: (patch: Json
   const [busy, setBusy] = useState(false)
   const gate = Number(gateText)
   const valid = gateText.trim() !== '' && Number.isFinite(gate) && gate >= 0 && gate <= 1
-  const patch: Json = {}
-  if (shorten !== base.shorten) patch.shorten = shorten
-  if (channel !== base.channel) patch.channel = channel
-  if (policy !== base.policy) patch.policy = policy
-  if (valid && Math.abs(gate - base.gate) > 1e-9) patch.minConfidence = gate
+  const patch = valid ? settingsPatch(base, { shorten, channel, policy, gate }) : {}
   const changed = Object.keys(patch).length > 0
   const finish = () => setBusy(false)
   const apply = (event?: any) => {
