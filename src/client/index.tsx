@@ -135,7 +135,8 @@ const STYLE = `
 .tameru-setting .line { font-size: var(--t-fs-s); line-height: var(--t-lh-s); color: var(--t-fg3); overflow-wrap: anywhere; }
 .tameru-choice { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 250px; }
 .tameru-choice button { min-height: 26px; padding: 0 9px; border: 1px solid var(--t-line); border-radius: 999px; color: var(--t-fg3); font-size: var(--t-fs-s); line-height: var(--t-lh-s); }
-.tameru-choice button:hover { color: var(--t-fg1); } .tameru-choice button[aria-pressed="true"] { border-color: var(--t-accent); color: var(--t-fg1); background: var(--t-hover); }
+.tameru-choice button:hover:not(:disabled) { color: var(--t-fg1); } .tameru-choice button[aria-pressed="true"] { border-color: var(--t-accent); color: var(--t-fg1); background: var(--t-hover); }
+.tameru-choice button:disabled { opacity: .45; cursor: default; }
 .tameru-choice.policies { width: 220px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .tameru-choice.policies button { font-family: var(--t-mono); }
 .tameru-gatepair { display: flex; align-items: center; gap: 7px; width: 220px; }
@@ -303,26 +304,20 @@ function Settings({ state, t, send, compact = false }: { state: Json; t: Copy; s
   const patch = valid ? settingsPatch(base, { shorten, channel, policy, gate }) : {}
   const changed = Object.keys(patch).length > 0
   const finish = () => setBusy(false)
-  const focusSavedControl = () => setTimeout(() => {
-    const root = document.getElementById('tameru-custom-editor') ?? document.getElementById('tameru-card')
-    root?.querySelector<HTMLElement>('.tameru-gateinput')?.focus()
-  })
   const apply = (event?: any) => {
     event?.preventDefault?.()
     if (!valid || !changed || busy) return
-    let failed = false
     setBusy(true)
-    void send(patch, () => { failed = true }).then(() => { finish(); if (!failed) focusSavedControl() }, finish)
+    void send(patch, () => {}).then(finish, finish)
   }
   const reset = () => {
     if (busy) return
-    let failed = false
     setBusy(true)
-    void send({ shorten: null, channel: null, policy: null, minConfidence: null }, () => { failed = true }).then(() => { finish(); if (!failed) focusSavedControl() }, finish)
+    void send({ shorten: null, channel: null, policy: null, minConfidence: null }, () => {}).then(finish, finish)
   }
-  const choice = (values: string[], current: string, pick: (value: string) => void, label: string, policies = false) =>
+  const choice = (values: string[], current: string, pick: (value: string) => void, label: string, policies = false, disabled: (value: string) => boolean = () => false) =>
     h('span', { className: `tameru-choice${policies ? ' policies' : ''}`, role: 'group', 'aria-label': label },
-      values.map(value => h('button', { key: value, type: 'button', 'aria-pressed': current === value, onClick: () => pick(value) }, value)))
+      values.map(value => h('button', { key: value, type: 'button', 'aria-pressed': current === value, disabled: disabled(value), title: disabled(value) ? t.settings.policyBetaOnly : undefined, onClick: () => pick(value) }, value)))
   const row = (name: string, line: string, control: any) =>
     h('div', { className: 'tameru-setting' }, h('span', { className: 'text' }, h('span', { className: 'name' }, name), h('span', { className: 'line' }, line)), control)
 
@@ -331,7 +326,7 @@ function Settings({ state, t, send, compact = false }: { state: Json; t: Copy; s
     row(t.settings.shortening, t.settings.shorteningLine,
       h('input', { type: 'checkbox', checked: shorten, 'aria-label': t.settings.shortening, onChange: (e: any) => setShorten(!!e.target.checked) })),
     row(t.settings.channel, t.settings.channelLine, choice(['stable', 'beta'], channel, setChannel, t.settings.channel)),
-    row(t.settings.policy, t.settings.policyLine, choice(['every-step', 'at-trigger', 'hybrid', 'plan'], policy, setPolicy, t.settings.policy, true)),
+    row(t.settings.policy, t.settings.policyLine, choice(['every-step', 'at-trigger', 'hybrid', 'plan'], policy, setPolicy, t.settings.policy, true, value => channel === 'stable' && value !== 'every-step')),
     row(t.settings.gate, t.settings.gateLine,
       h('span', { className: 'tameru-gatepair' },
         h('input', { type: 'range', min: 0, max: 1, step: 0.01, value: Number.isFinite(gate) ? gate : 0, 'aria-label': t.settings.gateSlider, onChange: (e: any) => setGateText(e.target.value) }),
@@ -354,6 +349,9 @@ function StrengthMenu({ current, t, onPick, state, send, problem }: { current: S
   const [customOpen, setCustomOpen] = useState(current === 'custom')
   const button = useRef<HTMLButtonElement | null>(null)
   const menu = useRef<HTMLDivElement | null>(null)
+  const effective = state?.effective ?? {}
+  const settingsKey = [effective.shorten, effective.channel, effective.policy, effective.minConfidence].join('|')
+  const previousSettingsKey = useRef(settingsKey)
   const anchored = useAnchor(open, button, MENU_WIDTH, 6, true)
   const close = useCallback(() => setOpen(false), [])
   useDismiss(open, [button, menu], close)
@@ -364,6 +362,17 @@ function StrengthMenu({ current, t, onPick, state, send, problem }: { current: S
     const target = current === 'custom' ? menu.current?.querySelector<HTMLElement>('.tameru-customhead') : menu.current?.querySelector<HTMLElement>(`.tameru-preset[data-id="${current}"]`)
     target?.focus()
   }, [open, !!anchored])
+  useEffect(() => {
+    if (previousSettingsKey.current === settingsKey) return
+    previousSettingsKey.current = settingsKey
+    if (!open) return
+    const active = document.activeElement
+    if (active instanceof HTMLElement && menu.current?.contains(active)) return
+    const target = menu.current?.querySelector<HTMLElement>('.tameru-gateinput')
+      ?? menu.current?.querySelector<HTMLElement>('.tameru-customhead')
+      ?? menu.current?.querySelector<HTMLElement>(`.tameru-preset[data-id="${current}"]`)
+    target?.focus()
+  }, [settingsKey, open, current])
   const ids: StrengthId[] = ['off', 'less', 'normal', 'more']
   const onPanelKey = (e: any) => {
     if (e.key === 'Escape') { e.preventDefault(); setOpen(false); button.current?.focus(); return }
@@ -385,8 +394,6 @@ function StrengthMenu({ current, t, onPick, state, send, problem }: { current: S
     else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
   }
   const choose = (id: StrengthId) => { setOpen(false); button.current?.focus(); if (id !== current) onPick(id) }
-  const effective = state?.effective ?? {}
-  const settingsKey = [effective.shorten, effective.channel, effective.policy, effective.minConfidence].join('|')
   const meta = (id: StrengthId) => id === 'off' ? '—' : id === 'less' ? '0.85' : id === 'normal' ? '0.70' : '0.55'
   const presetGrid = h('div', { className: 'tameru-presets', role: 'group', 'aria-label': t.strengthLabel },
     ids.map(id => h('button', { key: id, type: 'button', 'data-id': id, className: 'tameru-preset', 'aria-pressed': current === id, onClick: () => choose(id) },

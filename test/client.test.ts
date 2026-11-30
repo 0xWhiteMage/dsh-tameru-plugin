@@ -358,6 +358,15 @@ test('the settings tab exposes the custom channel, policy and gate controls with
   assert.equal(find(card, n => n.type === 'select').length, 0)
 })
 
+test('the stable editor disables beta-only policies instead of offering inert choices', () => {
+  const bar = renderBar({ primitives: {}, state: liveState, openTab: 'settings' })
+  const [card] = find(bar, n => n.props?.role === 'dialog')
+  const policyButton = (name: string) => find(card, n => n.type === 'button' && textOf(n) === name)[0]
+  assert.ok(!policyButton('every-step').props.disabled)
+  for (const name of ['at-trigger', 'hybrid', 'plan']) assert.equal(policyButton(name).props.disabled, true, `${name} is visibly inactive on stable`)
+  assert.equal(policyButton('plan').props.title, 'Beta only. Stable always uses every-step.')
+})
+
 test('queued rows cannot send another hold, while kept rows offer unkeep on the same reference', () => {
   const requests: unknown[] = []
   const fetch: typeof globalThis.fetch = async (_url, init) => {

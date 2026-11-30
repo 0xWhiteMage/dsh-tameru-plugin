@@ -28,6 +28,7 @@ const LOCAL: Record<Language, {
     channelLine: string
     policy: string
     policyLine: string
+    policyBetaOnly: string
     gate: string
     gateSlider: string
     gateLine: string
@@ -66,6 +67,7 @@ const LOCAL: Record<Language, {
       channelLine: 'stable always uses every-step. beta uses the policy below.',
       policy: 'When to act',
       policyLine: 'The policy is used only on beta. every-step is the tested stable behaviour.',
+      policyBetaOnly: 'Beta only. Stable always uses every-step.',
       gate: 'Confidence gate',
       gateSlider: 'Confidence gate slider',
       gateLine: 'From 0 to 1. Values outside Less, Normal and More show Custom.',
@@ -112,6 +114,7 @@ const LOCAL: Record<Language, {
       channelLine: 'stable 总是使用 every-step。beta 使用下面的策略。',
       policy: '何时执行',
       policyLine: '策略只在 beta 通道使用。every-step 是已测试的稳定行为。',
+      policyBetaOnly: '仅 beta 通道可用。stable 总是使用 every-step。',
       gate: '置信门槛',
       gateSlider: '置信门槛滑块',
       gateLine: '范围 0 到 1。不在较少、正常和较多的数值会显示为自定义。',
