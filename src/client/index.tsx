@@ -303,16 +303,22 @@ function Settings({ state, t, send, compact = false }: { state: Json; t: Copy; s
   const patch = valid ? settingsPatch(base, { shorten, channel, policy, gate }) : {}
   const changed = Object.keys(patch).length > 0
   const finish = () => setBusy(false)
+  const focusSavedControl = () => setTimeout(() => {
+    const root = document.getElementById('tameru-custom-editor') ?? document.getElementById('tameru-card')
+    root?.querySelector<HTMLElement>('.tameru-gateinput')?.focus()
+  })
   const apply = (event?: any) => {
     event?.preventDefault?.()
     if (!valid || !changed || busy) return
+    let failed = false
     setBusy(true)
-    void send(patch, () => {}).then(finish, finish)
+    void send(patch, () => { failed = true }).then(() => { finish(); if (!failed) focusSavedControl() }, finish)
   }
   const reset = () => {
     if (busy) return
+    let failed = false
     setBusy(true)
-    void send({ shorten: null, channel: null, policy: null, minConfidence: null }, () => {}).then(finish, finish)
+    void send({ shorten: null, channel: null, policy: null, minConfidence: null }, () => { failed = true }).then(() => { finish(); if (!failed) focusSavedControl() }, finish)
   }
   const choice = (values: string[], current: string, pick: (value: string) => void, label: string, policies = false) =>
     h('span', { className: `tameru-choice${policies ? ' policies' : ''}`, role: 'group', 'aria-label': label },
