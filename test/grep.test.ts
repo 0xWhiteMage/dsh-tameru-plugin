@@ -105,8 +105,9 @@ test('grep stops an accepted pattern when one line crosses its hard deadline', (
   const pattern = 'a*a{0,10}a{0,10}b'
   assert.equal(riskyPattern(pattern), false)
   const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const lines = ['ab before the expensive line', ...Array.from({ length: 9 }, () => 'filler'), 'a'.repeat(600)]
   const events = [
-    { seq: 0, type: 'tool/result', data: { message: message('a'.repeat(600)) } },
+    { seq: 0, type: 'tool/result', data: { message: message(lines.join('\n')) } },
     { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
   ]
   const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
@@ -115,8 +116,29 @@ test('grep stops an accepted pattern when one line crosses its hard deadline', (
   assert.ok(Date.now() - started < 1000)
   assert.equal(found.ok, true)
   if (found.ok) {
-    assert.equal(found.matches, 0)
+    assert.equal(found.matches, 1)
+    assert.match(found.text, /1: ab before the expensive line/)
     assert.match(found.text, /took longer than 25 ms/)
+  }
+})
+
+test('grep still reaches matches late in long literal output', () => {
+  // 20,000 short lines made the first per-line VM implementation spend more than the 1.5 second search budget on
+  // watchdog overhead alone. Batching those tests keeps the hard deadline without losing late literal matches.
+  const lines = Array.from({ length: 20_000 }, () => 'filler')
+  lines[19_999] = 'needle at the end'
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message(lines.join('\n')) } },
+    { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
+  ]
+  const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  const found = grepOriginal(session, 0, 'needle', { literal: true })
+  assert.equal(found.ok, true)
+  if (found.ok) {
+    assert.equal(found.matches, 1)
+    assert.match(found.text, /20000: needle at the end/)
+    assert.doesNotMatch(found.text, /stopped/)
   }
 })
 

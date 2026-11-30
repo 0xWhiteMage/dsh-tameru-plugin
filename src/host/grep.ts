@@ -9,10 +9,10 @@ const GREP_PATTERN_CHARS = 120
 const GREP_LINE_SCAN = 600
 const GREP_LINE_SHOW = 300
 const GREP_BUDGET_MS = 1500
-// Even an accepted expression gets a hard per-line deadline: `RegExp.test` cannot otherwise be interrupted once it starts.
+// Even an accepted expression gets a hard deadline: `RegExp.test` cannot otherwise be interrupted once it starts.
+// Test lines in batches so the VM boundary does not itself consume the search budget on long output.
 const GREP_LINE_TEST_MS = 25
-// Check the clock often enough that an expensive but accepted regex cannot run hundreds of lines past the budget.
-const GREP_BUDGET_LINES = 8
+const GREP_TEST_BATCH_LINES = 64
 const BRACE_QUANTIFIER = /^\{(\d+)(?:,(\d*))?\}/
 // A `{n,m}` atom is optional when `n` is 0 and variable-length when `m - n` is large: enough of either
 // partitions a run of matching characters inside one `test` the deadline cannot interrupt.
@@ -143,29 +143,49 @@ export function grepOriginal(session: SessionLike, ref: number, pattern: string,
   const lines = textOnly(session.eventAt(ref)!.data.message!)!.split('\n')
   const started = Date.now()
   const out: string[] = []
-  const testMatcher = new Script('matcher.test(line)')
-  const matcherContext = createContext({ matcher, line: '' }) as { matcher: RegExp; line: string }
+  const results: number[] = []
+  const testMatcher = new Script('for (position = start; position < end; position++) { const line = lines[position]; if (matcher.test(line.length > scanLimit ? line.slice(0, scanLimit) : line)) results.push(position) }')
+  const matcherContext = createContext({ matcher, lines, results, start: 0, end: 0, position: 0, scanLimit: GREP_LINE_SCAN }) as { start: number; end: number; position: number }
   let matches = 0
   let stopped = false
   let stoppedOnLine = false
-  for (let i = 0; i < lines.length; i++) {
-    if (i % GREP_BUDGET_LINES === GREP_BUDGET_LINES - 1 && Date.now() - started > GREP_BUDGET_MS) {
+  for (let batchStart = 0; batchStart < lines.length; batchStart += GREP_TEST_BATCH_LINES) {
+    if (Date.now() - started > GREP_BUDGET_MS) {
       stopped = true
       break
     }
-    const line = lines[i]!
-    matcherContext.line = line.length > GREP_LINE_SCAN ? line.slice(0, GREP_LINE_SCAN) : line
-    let matched = false
-    try {
-      matched = testMatcher.runInContext(matcherContext, { timeout: GREP_LINE_TEST_MS }) === true
-    } catch {
-      stopped = true
-      stoppedOnLine = true
-      break
+    results.length = 0
+    const batchEnd = Math.min(lines.length, batchStart + GREP_TEST_BATCH_LINES)
+    matcherContext.start = batchStart
+    matcherContext.end = batchEnd
+    matcherContext.position = batchStart
+    let resumeStart = batchStart
+    for (;;) {
+      try {
+        testMatcher.runInContext(matcherContext, { timeout: GREP_LINE_TEST_MS })
+        break
+      } catch {
+        // A timeout before the current line advances means that line itself crossed the hard deadline. If earlier
+        // lines in the batch made progress, retry the current line with a fresh deadline rather than confusing
+        // many individually cheap lines with one expensive one.
+        if (matcherContext.position === resumeStart) {
+          stopped = true
+          stoppedOnLine = true
+          break
+        }
+        resumeStart = matcherContext.position
+        matcherContext.start = resumeStart
+      }
     }
-    if (!matched) continue
-    matches++
-    if (out.length < cap) out.push(`${i + 1}: ${line.length > GREP_LINE_SHOW ? `${line.slice(0, GREP_LINE_SHOW)}…` : line}`)
+    let lastMatch = -1
+    for (const index of results) {
+      if (index === lastMatch) continue
+      lastMatch = index
+      matches++
+      const line = lines[index]!
+      if (out.length < cap) out.push(`${index + 1}: ${line.length > GREP_LINE_SHOW ? `${line.slice(0, GREP_LINE_SHOW)}…` : line}`)
+    }
+    if (stoppedOnLine) break
   }
   const stoppedText = stoppedOnLine ? `the search stopped on a line that took longer than ${GREP_LINE_TEST_MS} ms` : `the search stopped after ${GREP_BUDGET_MS} ms`
   const note = `[${matches} matching line${matches === 1 ? '' : 's'}${stopped ? ` so far (${stoppedText})` : ''} of ${lines.length}${matches > out.length ? `; the first ${out.length} are shown, narrow the pattern or read a window with offset` : ''}]`
