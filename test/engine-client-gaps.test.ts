@@ -57,6 +57,18 @@ test('a decision that accepts while reporting a confidence failure becomes an ex
   // A reply with NO decision still has none, so the legacy fallback still runs for an older worker.
   const none = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: false })!
   assert.equal(none.decision, undefined, 'a missing verdict stays missing')
+// A lone surrogate is valid UTF-16 but not valid Unicode, and every UTF-8 encode (the HTTP body, a log write) turns it into U+FFFD, so the
+// bytes the model receives differ from what the host built. A worker reply is repaired at the boundary.
+test('a lone surrogate in a worker reply is repaired before it reaches the session', () => {
+  const result = fromWireResult({ text: 'a lone \ud800 here', fail_open: false, sanitized: false, confidence: 1, dropped: [['log', 3, 'line \udc00 x']], decision: { accept: true, reason: 'ok' } })!
+  assert.equal(result.text.isWellFormed(), true, 'the extract text is well-formed')
+  assert.equal(Buffer.from(result.text, 'utf8').toString('utf8'), result.text, 'a UTF-8 encode changes nothing')
+  assert.match(result.text, /a lone . here/)
+  assert.equal(result.dropped[0]!.where.isWellFormed(), true, 'the dropped locator is well-formed too')
+  assert.equal(result.dropped[0]!.category.isWellFormed(), true)
+  // A well-formed reply is untouched, byte for byte.
+  const clean = fromWireResult({ text: 'emoji \u{1f600} and text', fail_open: false, sanitized: false })!
+  assert.equal(clean.text, 'emoji \u{1f600} and text')
 })
 
 test('line splitting preserves UTF-8 across every byte boundary and ignores empty CRLF lines', () => {
