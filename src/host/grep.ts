@@ -8,17 +8,19 @@ const GREP_PATTERN_CHARS = 120
 const GREP_LINE_SCAN = 600
 const GREP_LINE_SHOW = 300
 const GREP_BUDGET_MS = 1500
+// Check the clock often enough that an expensive but accepted regex cannot run hundreds of lines past the budget.
+const GREP_BUDGET_LINES = 8
 const BRACE_QUANTIFIER = /^\{(\d+)(?:,(\d*))?\}/
 // A `{n,m}` atom is optional when `n` is 0 and variable-length when `m - n` is large: enough of either
 // partitions a run of matching characters inside one `test` the deadline cannot interrupt.
 const VARIABLE_BRACE_WIDTH = 10
-// Even a narrow `{n,m}` atom is a variable-length slot. Seven or more adjacent or combined slots can turn one
-// uninterruptible `test` into seconds of backtracking on a 600-character line; six measured tens of milliseconds.
+// Even a narrow `{n,m}` atom is a variable-length slot. The cap is conservative because enough adjacent slots can turn one
+// uninterruptible `test` into seconds of backtracking on a 600-character line.
 const VARIABLE_BRACE_LIMIT = 6
 
 /**
  * True for a regular expression the search will not run: one that can backtrack catastrophically (a back-reference, a look-around,
- * a repeated group that holds a repeat or an alternation), that has more than three unbounded repeats, or that has more than three
+ * a repeated group that holds a repeat or an alternation), that has more than two unbounded repeats, or that has more than three
  * optional parts (`a?a?a?a?b` partitions a run of `a`s polynomially in the line's length, and the deadline cannot interrupt one
  * `test`). The pattern comes from the model and the search runs inside the Harness, so the check is conservative; a refused
  * pattern can be written as a literal.
@@ -102,11 +104,11 @@ export function riskyPattern(pattern: string): boolean {
         const max = brace[2] === undefined ? min : brace[2] === '' ? Number.POSITIVE_INFINITY : Number(brace[2])
         if (min === 0 && max === 1) optionals++
         else if (max - min > VARIABLE_BRACE_WIDTH) unbounded++
-        else if (max - min > 1) variableBraces++
+        else if (max !== min) variableBraces++
       }
     }
   }
-  return unbounded > 3 || optionals > 3 || variableBraces > VARIABLE_BRACE_LIMIT
+  return unbounded > 2 || optionals > 3 || variableBraces > VARIABLE_BRACE_LIMIT
 }
 
 export type GrepResult = { ok: true; text: string; matches: number; shown: number } | { ok: false; reason: string }
@@ -141,7 +143,7 @@ export function grepOriginal(session: SessionLike, ref: number, pattern: string,
   let matches = 0
   let stopped = false
   for (let i = 0; i < lines.length; i++) {
-    if (i % 256 === 255 && Date.now() - started > GREP_BUDGET_MS) {
+    if (i % GREP_BUDGET_LINES === GREP_BUDGET_LINES - 1 && Date.now() - started > GREP_BUDGET_MS) {
       stopped = true
       break
     }
