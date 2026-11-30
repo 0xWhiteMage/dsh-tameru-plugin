@@ -8,7 +8,7 @@ import { DEFAULT_SHORTEN, shortenPass, type ShortenOptions } from '../src/host/s
 import { grepOriginal, riskyPattern } from '../src/host/grep.ts'
 import { listItems } from '../src/host/originals.ts'
 import { readOriginalTool } from '../src/host/tool.ts'
-import { textOnly } from '../src/host/messages.ts'
+import { SHORTENED_PREFIX, textOnly } from '../src/host/messages.ts'
 import { bigOutput, root, skip, world } from './helpers/harness.ts'
 
 const python = process.env.TAMERU_TEST_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3')
@@ -51,8 +51,10 @@ test('riskyPattern refuses a run of wide bounded repeats, which partitions a lin
   // `a{1,50}` is `a*` bounded at 50: four of them split a 600-character run ~35 million ways inside one
   // `test` the deadline cannot interrupt (measured seconds); the guard only counted `{n,}` before
   for (const risky of ['a{1,50}a{1,50}a{1,50}a{1,50}b', 'a{0,50}'.repeat(4) + 'b', 'x{2,}{2,}y{3,99}{1,20}', 'a{0,}'.repeat(4),
+    // three open repeats measured hundreds of milliseconds on one 600-character line, so they cannot be trusted inside the host
+    'a*a*a*b', 'a{0,}'.repeat(3) + 'b',
     // eight narrow but variable-width slots are enough for one uninterruptible test to run for seconds on a full scan line
-    'a{0,10}'.repeat(8) + 'b', 'a{0,2}'.repeat(7) + 'b']) assert.equal(riskyPattern(risky), true, risky)
+    'a{0,10}'.repeat(8) + 'b', 'a{0,2}'.repeat(7) + 'b', 'a{1,2}'.repeat(7) + 'b']) assert.equal(riskyPattern(risky), true, risky)
   // a few narrow ranges stay cheap: their split count is bounded by the width and slot count, not by the line's length
   for (const fine of ['a{0,10}a{0,10}a{0,10}a{0,10}b', 'a{1,3}b{2,4}c{0,5}d{1,11}', '\\d{1,2}/\\d{1,2}/\\d{4}', 'a{0,}b', 'a{0,10}'.repeat(6) + 'b']) assert.equal(riskyPattern(fine), false, fine)
 })
@@ -95,6 +97,30 @@ test('grep reads only what Tameru shortened and refuses bad or dangerous pattern
   // a literal is never a risk, whatever it looks like
   const literal = await tool.execute({ reference: ref, grep: '(a+)+$', literal: true }, exec)
   assert.match(literal, /\[0 matching lines/)
+})
+
+test('grep checks its time budget every few lines instead of hundreds later', () => {
+  const lines = Array.from({ length: 20 }, (_, i) => `filler ${i}`)
+  lines[15] = 'needle after the first budget check'
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message(lines.join('\n')) } },
+    { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
+  ]
+  const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  const realNow = Date.now
+  let calls = 0
+  Date.now = () => calls++ === 0 ? 0 : 2000
+  try {
+    const found = grepOriginal(session, 0, 'needle')
+    assert.equal(found.ok, true)
+    if (found.ok) {
+      assert.equal(found.matches, 0)
+      assert.match(found.text, /stopped after 1500 ms/)
+    }
+  } finally {
+    Date.now = realNow
+  }
 })
 
 test('the tool description tells the agent to re-read when the dropped list may hold what it needs, and names ref= and grep', () => {
