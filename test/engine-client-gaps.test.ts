@@ -42,7 +42,7 @@ for (const web of [false, true]) {
     let terminations = 0
     const abort = new AbortController()
     const worker = await harnessWorkerSpawn({ spawn(request) {
-      assert.deepEqual(request, { argv: ['/python', '-I', '-B', '-P', '/vendor/run_worker.py'], cwd: '/work', stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' }, graceMs: 2000, signal: abort.signal })
+      assert.deepEqual(request, { argv: ['/python', '-I', '-B', '/vendor/run_worker.py'], cwd: '/work', stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' }, graceMs: 2000, signal: abort.signal })
       return { stdin: { write(chunk) { writes.push(chunk) } }, stdout, done, terminate() { terminations++; return Promise.reject(new Error('already dead')) } }
     } }, '/python', '/vendor/run_worker.py', '/work', abort.signal)()
     const lines: string[] = []

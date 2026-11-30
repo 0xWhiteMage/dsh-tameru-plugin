@@ -30,7 +30,7 @@ Removing it leaves `<Harness home>/tameru/` (pins and settings) — `/tameru pur
 - **Pins** — `/tameru pin TEXT` keeps a line of yours (up to 5) word for word in front of the model on every request — a system-prompt section no compaction replaces.
 - **Artifact Trail** — after a compaction, one short note lists files touched, commands run (and which failed) and distinct errors, so the agent knows what it already did.
 - **One bar** — the shared Tameru bar (same icons and words as the [Hermes plugin](https://github.com/0xWhiteMage/hermes-tameru-plugin)): state star, status phrase, context ring, strength menu, results and pins. A card floats above it; English and Chinese, light and dark, keyboard operable.
-- **Fail-open** — the engine runs as an isolated worker (`python -I -B -P`) on the Harness's bundled Python; if Python is missing or the engine is slow or crashes, nothing in the chat changes.
+- **Fail-open** — the engine runs as an isolated worker (`python -I -B`) on the Harness's bundled Python; if Python is missing or the engine is slow or crashes, nothing in the chat changes.
 - `enabled: false` turns the host half off entirely. `/tameru` shows versions, engine state and this chat's cleanups.
 
 ![A real Tameru interaction in DeepSeek Harness: typing a pin command, the pin count updating, the pins card opening and the strength menu opening](docs/images/real/dsh-tameru-ui.gif)

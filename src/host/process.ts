@@ -55,7 +55,7 @@ export class LineSplitter {
 }
 
 /** The arguments every worker start uses: isolated (no environment, no user site, no script directory on the path), no bytecode. */
-export const WORKER_FLAGS = ['-I', '-B', '-P'] as const
+export const WORKER_FLAGS = ['-I', '-B'] as const
 
 /**
  * Start the worker with Node's own child_process. Used by the tests and anywhere the Harness's managed subprocess service is
