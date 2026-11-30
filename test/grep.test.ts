@@ -50,9 +50,11 @@ test('riskyPattern refuses a long run of optional parts, which partitions a line
 test('riskyPattern refuses a run of wide bounded repeats, which partitions a line like open repeats', () => {
   // `a{1,50}` is `a*` bounded at 50: four of them split a 600-character run ~35 million ways inside one
   // `test` the deadline cannot interrupt (measured seconds); the guard only counted `{n,}` before
-  for (const risky of ['a{1,50}a{1,50}a{1,50}a{1,50}b', 'a{0,50}'.repeat(4) + 'b', 'x{2,}{2,}y{3,99}{1,20}', 'a{0,}'.repeat(4)]) assert.equal(riskyPattern(risky), true, risky)
-  // narrow ranges stay cheap: their split count is bounded by the width, not by the line's length
-  for (const fine of ['a{0,10}a{0,10}a{0,10}a{0,10}b', 'a{1,3}b{2,4}c{0,5}d{1,11}', '\\d{1,2}/\\d{1,2}/\\d{4}', 'a{0,}b']) assert.equal(riskyPattern(fine), false, fine)
+  for (const risky of ['a{1,50}a{1,50}a{1,50}a{1,50}b', 'a{0,50}'.repeat(4) + 'b', 'x{2,}{2,}y{3,99}{1,20}', 'a{0,}'.repeat(4),
+    // eight narrow but variable-width slots are enough for one uninterruptible test to run for seconds on a full scan line
+    'a{0,10}'.repeat(8) + 'b', 'a{0,2}'.repeat(7) + 'b']) assert.equal(riskyPattern(risky), true, risky)
+  // a few narrow ranges stay cheap: their split count is bounded by the width and slot count, not by the line's length
+  for (const fine of ['a{0,10}a{0,10}a{0,10}a{0,10}b', 'a{1,3}b{2,4}c{0,5}d{1,11}', '\\d{1,2}/\\d{1,2}/\\d{4}', 'a{0,}b', 'a{0,10}'.repeat(6) + 'b']) assert.equal(riskyPattern(fine), false, fine)
 })
 
 test('grep returns the matching lines of the original with their line numbers', { skip }, async () => {
