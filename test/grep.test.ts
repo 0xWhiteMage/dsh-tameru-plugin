@@ -99,9 +99,9 @@ test('grep reads only what Tameru shortened and refuses bad or dangerous pattern
   assert.match(literal, /\[0 matching lines/)
 })
 
-test('grep stops an accepted pattern when one line crosses its hard deadline', () => {
+test('grep stops an accepted pattern when the scan crosses its hard deadline', () => {
   // The static guard accepts this mix, but one 600-character run of `a`s made one uninterruptible test take
-  // hundreds of milliseconds. The per-line VM deadline stops it instead of letting it consume the search budget.
+  // hundreds of milliseconds. The VM deadline stops the scan while preserving matches already found.
   const pattern = 'a*a{0,10}a{0,10}b'
   assert.equal(riskyPattern(pattern), false)
   const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
@@ -112,19 +112,19 @@ test('grep stops an accepted pattern when one line crosses its hard deadline', (
   ]
   const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
   const started = Date.now()
-  const found = grepOriginal(session, 0, pattern)
+  const found = grepOriginal(session, 0, pattern, { budgetMs: 25 })
   assert.ok(Date.now() - started < 1000)
   assert.equal(found.ok, true)
   if (found.ok) {
     assert.equal(found.matches, 1)
     assert.match(found.text, /1: ab before the expensive line/)
-    assert.match(found.text, /took longer than 25 ms/)
+    assert.match(found.text, /stopped after 25 ms/)
   }
 })
 
 test('grep still reaches matches late in long literal output', () => {
-  // 20,000 short lines made the first per-line VM implementation spend more than the 1.5 second search budget on
-  // watchdog overhead alone. Batching those tests keeps the hard deadline without losing late literal matches.
+  // 20,000 short lines made per-line or small-batch watchdog implementations spend much of the search budget on
+  // VM overhead alone. One bounded scan keeps the hard deadline without losing late literal matches.
   const lines = Array.from({ length: 20_000 }, () => 'filler')
   lines[19_999] = 'needle at the end'
   const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
@@ -142,27 +142,20 @@ test('grep still reaches matches late in long literal output', () => {
   }
 })
 
-test('grep checks its time budget every few lines instead of hundreds later', () => {
-  const lines = Array.from({ length: 20 }, (_, i) => `filler ${i}`)
-  lines[15] = 'needle after the first budget check'
+test('grep stops a long scan at the search deadline', () => {
+  const lines = Array.from({ length: 20_000 }, () => 'filler')
+  lines[19_999] = 'needle after the deadline'
   const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
   const events = [
     { seq: 0, type: 'tool/result', data: { message: message(lines.join('\n')) } },
     { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
   ]
   const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
-  const realNow = Date.now
-  let calls = 0
-  Date.now = () => calls++ === 0 ? 0 : 2000
-  try {
-    const found = grepOriginal(session, 0, 'needle')
-    assert.equal(found.ok, true)
-    if (found.ok) {
-      assert.equal(found.matches, 0)
-      assert.match(found.text, /stopped after 1500 ms/)
-    }
-  } finally {
-    Date.now = realNow
+  const found = grepOriginal(session, 0, 'needle', { budgetMs: 1 })
+  assert.equal(found.ok, true)
+  if (found.ok) {
+    assert.equal(found.matches, 0)
+    assert.match(found.text, /stopped after 1 ms/)
   }
 })
 
