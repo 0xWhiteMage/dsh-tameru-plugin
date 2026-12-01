@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { filePins } from '../src/host/pins.ts'
 import { loadSaved, readSaved, writeSaved } from '../src/host/saved-settings.ts'
+import { securePrivateDir } from '../src/host/state-file.ts'
 
 const posix = process.platform !== 'win32'
 // The absolute path the plugin itself uses, so a planted icacls on the child PATH cannot be what the test exercises.
@@ -57,6 +58,49 @@ test('on Windows the state folder loses its inherited access list and every expl
     const started = Date.now()
     for (let i = 0; i < 20; i++) assert.deepEqual(readSaved(folder), {})
     assert.ok(Date.now() - started < 500, 'the ACL is applied and verified once per folder, not on every read')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// An explicit DENY entry is a foreign principal too: `/remove:g` removes only ALLOW entries, so a deny survived the tighten and the verify then
+// refused the folder — pins and settings became unreadable for a user who had once denied another account. `/remove` removes both kinds.
+test('on Windows an explicit DENY entry is removed, so the folder is still usable', { skip: posix && 'Windows ACL only' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'tameru-deny-'))
+  try {
+    const folder = join(root, 'tameru')
+    mkdirSync(folder, { recursive: true })
+    execFileSync(icacls, [folder, '/deny', 'BUILTIN\\Guests:(OI)(CI)R'], { encoding: 'utf8' })
+    assert.match(execFileSync(icacls, [folder], { encoding: 'utf8' }), /Guests/i, 'the deny is planted')
+    // The folder must be accepted, not refused for the entry it just failed to remove.
+    assert.deepEqual(readSaved(folder), {}, 'the folder is usable')
+    assert.doesNotMatch(execFileSync(icacls, [folder], { encoding: 'utf8' }), /Guests/i, 'the deny entry is gone')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// The memo is keyed by the folder's identity, not its path: a folder deleted and recreated under the same path must be checked again, or it keeps
+// its inherited access list and another account can read the state saved into it.
+// The memo is keyed by the folder's identity (device, inode and creation time), not its path: a folder deleted and recreated under the same path
+// must be checked again, or it keeps its inherited access list and another account can read the state saved into it.
+test('on Windows a recreated state folder is checked again, not trusted on the old path', { skip: posix && 'Windows ACL only' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'tameru-recreate-'))
+  try {
+    const folder = join(root, 'tameru')
+    mkdirSync(folder, { recursive: true })
+    securePrivateDir(folder)
+    assert.doesNotMatch(execFileSync(icacls, [folder], { encoding: 'utf8' }), /\(I\)/, 'the first folder is private')
+    // Delete and recreate: the new folder inherits its access list again.
+    rmSync(folder, { recursive: true, force: true })
+    mkdirSync(folder, { recursive: true })
+    const inherited = execFileSync(icacls, [folder], { encoding: 'utf8' })
+    assert.match(inherited, /\(I\)/, 'the recreated folder inherits its access list again')
+    // The second call must tighten the NEW folder: a memo keyed on the old folder's identity does not cover it.
+    securePrivateDir(folder)
+    const after = execFileSync(icacls, [folder], { encoding: 'utf8' })
+    assert.doesNotMatch(after, /\(I\)/, 'the recreated folder is tightened again')
+    assert.match(after, /SYSTEM/i, 'SYSTEM is kept')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
