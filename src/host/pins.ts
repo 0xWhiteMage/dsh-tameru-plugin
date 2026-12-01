@@ -44,6 +44,9 @@ const SECRET_SHAPES: RegExp[] = [
   // so `password = hunter22` and `passphrase = correcthorsebattery` are refused, while "Generate a passphrase: preferably, use six random
   // words." (prose continues after the comma) passes.
   /(?<![\w-])(?:(?:[a-z0-9]+[_-])?(?:password|passwd|passphrase|secret|token|secret[_-]?key)|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?!\d+\s*-?\s*(?:character|char|chars)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))/i,
+  // Length-policy wording is exempted only for a simple password/passphrase key. A service-prefixed or non-password
+  // credential key whose value starts with the same numeric shape remains a credential assignment.
+  /(?<![\w-])(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret|token|secret[_-]?key|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*\d+\s*-?\s*(?:character|char|chars)\b/i,
   // An HTTP auth header: `Authorization: Bearer …`, `Authorization: Basic …`.
   /\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S{8,}/i,
   // A URL with a password in it: `postgres://user:pass@host/db`, `https://key:secret@…`.

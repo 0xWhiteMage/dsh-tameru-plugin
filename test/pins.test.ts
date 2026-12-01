@@ -61,6 +61,8 @@ test('the credential screen covers the vendor, assignment and high-entropy shape
     'password = mypass12',
     'token: abcdefg12',
     'password = 16-character abc123SECRET',
+    'DB_PASSWORD=16-character minimum',
+    'apiToken: 16-character minimum',
     // A service-prefixed assignment (the keyword joined to a service name).
     'DB_PASSWORD=hunter2hunter2',
     'AWS_SECRET_KEY=abcdefghijklmnop',
