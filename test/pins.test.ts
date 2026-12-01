@@ -60,6 +60,7 @@ test('the credential screen covers the vendor, assignment and high-entropy shape
     'password = hunter22',
     'password = mypass12',
     'token: abcdefg12',
+    'password = 16-character abc123SECRET',
     // A service-prefixed assignment (the keyword joined to a service name).
     'DB_PASSWORD=hunter2hunter2',
     'AWS_SECRET_KEY=abcdefghijklmnop',
