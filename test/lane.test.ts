@@ -24,7 +24,8 @@ test('the manifest declares what the Harness reads, and nothing it does not need
   assert.equal(pkg.dependencies, undefined, 'the host half has no runtime dependencies')
   for (const file of pkg.files) assert.ok(!file.startsWith('src'), 'source is not shipped')
   assert.ok(pkg.files.includes('!**/__pycache__/**') && pkg.files.includes('!**/*.pyc'), 'compiled Python never ships')
-  assert.ok(pkg.files.includes('docs/assets/') && pkg.files.includes('docs/images/'), 'the README images the plugin page renders are packed')
+  assert.ok(pkg.files.includes('docs/assets/') && pkg.files.includes('docs/images/real/'), 'the README images the plugin page renders are packed')
+  assert.ok(!pkg.files.includes('docs/images/'), 'retired sample-data illustrations are not packed')
 })
 
 test('the patch inserts one row and disables, overrides or configures nothing else', () => {

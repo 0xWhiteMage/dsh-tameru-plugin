@@ -39,7 +39,7 @@
     "NOTICE",
     "THIRD_PARTY_NOTICES.md",
     "docs/assets/",
-    "docs/images/",
+    "docs/images/real/",
     "!**/__pycache__/**",
     "!**/*.pyc"
   ],
