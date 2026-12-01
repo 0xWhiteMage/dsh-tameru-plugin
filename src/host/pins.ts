@@ -65,7 +65,7 @@ const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|
 const MULTIWORD_PASSPHRASE_ASSIGNMENT = /^\s*(?:password|passwd|passphrase)\s*[:=]\s*(\S+(?:\s+\S+)+?)\s*[.!?]?\s*$/i
 const LENGTH_UNIT = String.raw`\d+\s*-?\s*(?:characters|character|chars|char)\b`
 const POLICY_PREFIX = String.raw`(?:(?:use|choose|prefer|requires?|required|must|should|be|is)\s+)*`
-const POLICY_COMPARATOR = String.raw`(?:at\s+least|at\s+most|a\s+minimum\s+of|a\s+maximum\s+of|minimum\s+of|maximum\s+of|minimum|maximum|no\s+more\s+than|no\s+fewer\s+than)\s+`
+const POLICY_COMPARATOR = String.raw`(?:at\s+least|at\s+most|(?:at\s+)?(?:a\s+)?(?:minimum|maximum)(?:\s+of)?|no\s+more\s+than|no\s+fewer\s+than)\s+`
 const POLICY_SUFFIX = String.raw`(?:\s+(?:minimum|min|maximum|max|or|more|fewer|with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*`
 // Exact length-policy prose only: a comparator/minimum/maximum must constrain the numeric length. A bare number plus
 // "characters" can itself be a compact credential-shaped passphrase, so it is not enough for the exemption.
