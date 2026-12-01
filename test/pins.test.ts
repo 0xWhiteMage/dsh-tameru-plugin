@@ -141,6 +141,24 @@ test('hidden pins do not crowd out a new visible pin, and the result matches the
   }
 })
 
+test('an ordinary edit preserves duplicate visible records already in the file', () => {
+  const folder = dir()
+  try {
+    const file = join(folder, 'tameru', 'pins.json')
+    mkdirSync(join(folder, 'tameru'), { recursive: true })
+    writeFileSync(file, JSON.stringify({ version: 1, chats: { chat: { pins: ['alpha', 'alpha', 'beta'], updated: 1 } } }))
+    const store = filePins(join(folder, 'tameru'))
+    assert.deepEqual(store.list('chat'), ['alpha', 'alpha', 'beta'])
+    const added = store.add('chat', 'gamma')
+    assert.ok(added.ok)
+    assert.deepEqual(added.ok ? added.pins : [], ['alpha', 'alpha', 'beta', 'gamma'])
+    assert.deepEqual(store.list('chat'), ['alpha', 'alpha', 'beta', 'gamma'])
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, ['alpha', 'alpha', 'beta', 'gamma'])
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
 test('a folder that cannot be written gives an error message, not an exception', () => {
   const folder = dir()
   try {

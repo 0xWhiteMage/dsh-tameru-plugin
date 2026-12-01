@@ -215,11 +215,11 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
     // POSITION, not by comparing cleaned text: two different stored records can clean to the same visible line, and comparing text would then
     // duplicate or drop them. Visible entries come first so a new pin is never dropped by the cap; hidden ones ride after them, which is what
     // makes a successful add always reach the prompt.
-    const keptVisible = new Set(result.pins)
     const hiddenEntries = all.filter((_, index) => !paired.has(index))
     // A kept visible pin is stored in its cleaned form (that is what the user sees and what the prompt shows); a hidden record is kept
-    // verbatim so nothing is lost. Visible first, so the cap never drops a pin just added.
-    const keptVisibleEntries = [...keptVisible]
+    // verbatim so nothing is lost. Keep the list rather than collapsing it to a set: a legacy file can hold duplicate visible records,
+    // and an unrelated edit must not erase one. Visible first, so the cap never drops a pin just added.
+    const keptVisibleEntries = [...result.pins]
     const kept = [...keptVisibleEntries, ...hiddenEntries]
     // The result must describe what `list` will return: the visible entries kept, in order.
     const visibleKept = keptVisibleEntries
