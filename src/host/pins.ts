@@ -58,7 +58,7 @@ const SECRET_SHAPES: RegExp[] = [
   // `src/components/ButtonGroupV2.tsx` otherwise looks like base64 (a `/` is in the alphabet), while a real base64 secret does not hold a
   // path-shaped segment.
   /\b[0-9a-f]{32,}\b/i,
-  /(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?![A-Za-z0-9+/]*\/[a-z]{2,})[A-Za-z0-9+/]{24,}={0,2}(?![\w/+=])/,
+  /(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?![A-Za-z0-9+/]*(?:-[A-Za-z0-9]+)*\/[a-z]{2,})[A-Za-z0-9+/]{24,}={0,2}(?![\w/+=])/,
 ]
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
