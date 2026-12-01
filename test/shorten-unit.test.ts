@@ -311,10 +311,11 @@ test('with stock automatic compaction on, an extract above the stock cut is stil
 // The hybrid exemption rests on a stock cut rewriting the same suffix. With automatic compaction off there is no such cut, so a hybrid
 // replacement above the stock cut must pass the share test itself, not ride the exemption.
 test('hybrid: with stock automatic compaction off, an above-cut replacement must pass the share test', async () => {
-  const { ctx, events } = pass(async () => ({ ...extract, confidence: DEFAULT_SHORTEN.minConfidence }))
-  // A share the saving cannot meet: the replacement saves little against the whole remaining surface.
-  ctx.options = { ...ctx.options, share: 0.99 }
-  ctx.trigger = { thresholdChars: 10, cutChars: 40, hybrid: true, stockAutomatic: false }
+  // A large result whose extract saves little: the saving cannot pay for rewriting the whole remaining surface at a high share.
+  const huge = ('x'.repeat(400) + '\n').repeat(200) + 'ERROR: build failed'
+  const { ctx, events } = pass(async () => ({ ...extract, text: huge.slice(-4000), confidence: DEFAULT_SHORTEN.minConfidence }))
+  ctx.options = { ...ctx.options, share: 0.9 }
+  ctx.trigger = { thresholdChars: 10, cutChars: 5000, hybrid: true, stockAutomatic: false }
   ctx.reasons = {}
   const before = events.length
   const outcome = await shortenPass(ctx)
