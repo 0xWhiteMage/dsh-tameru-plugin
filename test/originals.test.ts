@@ -9,6 +9,7 @@ import { nodeWorkerSpawn } from '../src/host/process.ts'
 import { DEFAULT_SHORTEN, findCandidates, readSurface, shortenPass, type ShortenOptions } from '../src/host/shorten.ts'
 import { onPreStep, chatStatsOf, type StepAgent, type StepDeps, type ChatStats } from '../src/host/step.ts'
 import { readOriginalTool } from '../src/host/tool.ts'
+import { grepOriginal } from '../src/host/grep.ts'
 import { bigOutput, root, skip, world } from './helpers/harness.ts'
 
 const python = process.env.TAMERU_TEST_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3')
@@ -64,6 +65,22 @@ test('code-point windows do not split pairs or skip characters after lone surrog
   assert.equal(first.end, 5000)
   assert.equal(first.total, 5002)
   assert.equal(codePointWindow(lone, 5000, 10).text, '😀z')
+})
+
+test('grep and list astral boundaries count whole code points without the Harness', () => {
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message('needle ' + 'a'.repeat(292) + '😀' + 'x'.repeat(20)) } },
+    { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
+  ]
+  const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  const grep = grepOriginal(session, 0, 'needle')
+  assert.ok(grep.ok)
+  if (grep.ok) assert.match(grep.text, /😀…/)
+
+  events[0] = { seq: 0, type: 'tool/result', data: { message: message('a'.repeat(2999) + '😀') } }
+  const item = listItems(session)[0]!
+  assert.equal(item.originalChars, 3000)
 })
 
 test('listed original and shown sizes count astral characters whole', () => {
