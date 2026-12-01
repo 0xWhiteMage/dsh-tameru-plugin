@@ -18,27 +18,68 @@ export interface PinStore {
   purge(): string | undefined
 }
 
+/**
+ * Credential shapes a pin must not carry to the model on every request. A heuristic: it catches the common vendor prefixes, the keyword
+ * assignments people write, and the generic high-entropy tokens; it cannot catch every secret. Each shape is written to stay narrow enough
+ * that ordinary instructions still pass ("the token limit is 8000 per request", "Generate a passphrase: six random words").
+ */
 const SECRET_SHAPES: RegExp[] = [
-  /\bsk-[A-Za-z0-9_-]{16,}/, // API keys of the sk- family
+  // Vendor prefixes. `sk-` needs a hyphen; Stripe's live/test keys use an underscore (`sk_live_`, `sk_test_`).
+  /\bsk[-_](?:live_|test_)?[A-Za-z0-9_-]{16,}/, // OpenAI/Anthropic/Stripe
   /\bgh[pousr]_[A-Za-z0-9]{20,}/, // GitHub tokens
   /\bgithub_pat_[A-Za-z0-9_]{20,}/,
+  /\bglpat-[A-Za-z0-9_-]{20,}/, // GitLab personal access token
   /\bAKIA[0-9A-Z]{16}\b/, // AWS access key id
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/, // Slack tokens
   /\bAIza[0-9A-Za-z_-]{30,}/, // Google API keys
+  /\bGOCSPX-[A-Za-z0-9_-]{20,}/, // Google OAuth client secret
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, // JWTs
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\b(?:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S{8,}/i,
-  /\b(?:password|passwd|passphrase|secret|api[_-]?key|token)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}')/i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/i, // PEM header, any label case
+  /\bssh-(?:rsa|dss|ed25519|ecdsa)\s+AAAA[A-Za-z0-9+/]{20,}/, // OpenSSH public key
+  // A cloud/service credential written as an assignment, where the keyword can be joined to another word: `secretKey=`, `apiToken=`,
+  // `ACCESS_TOKEN=`. The `\b` of the old shape failed inside such a word, so the keyword list names the joined forms explicitly AND is
+  // anchored to a whole identifier: `designToken=colors.brand.primary` is a UI setting, not a credential. The keyword list also covers a
+  // service prefix (`DB_PASSWORD`, `AWS_SECRET_KEY`). The value must look like a credential, not like advice: an unquoted value is one word
+  // (no spaces) with a digit or a separator, or a single 8+ character word that ENDS the line or is followed by a full stop and then the end —
+  // so `password = hunter22` and `passphrase = correcthorsebattery` are refused, while "Generate a passphrase: preferably, use six random
+  // words." (prose continues after the comma) passes.
+  /(?<![\w-])(?:(?:[a-z0-9]+[_-])?(?:password|passwd|passphrase|secret|token|secret[_-]?key)|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))/i,
+  // An HTTP auth header: `Authorization: Bearer …`, `Authorization: Basic …`.
+  /\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S{8,}/i,
+  // A URL with a password in it: `postgres://user:pass@host/db`, `https://key:secret@…`.
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]{4,}@/i,
+  // A connection-string account key (`AccountKey=…`), and the Slack/Discord webhook URLs.
+  /\baccountkey\s*=\s*[A-Za-z0-9+/=]{16,}/i,
+  /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]{20,}/,
+  /https:\/\/(?:discord|discordapp)\.com\/api\/webhooks\/[0-9]{10,}\/[A-Za-z0-9_-]{20,}/,
+  // A bare high-entropy token: 32+ hex characters, or a long base64 blob. Both are what a generic API key looks like when no vendor
+  // prefix identifies it. The base64 shape needs a WHOLE token — letters, digits, +/ and = only, ending the word — with mixed case and a
+  // digit, and it must not hold a `/` followed by a lowercase run: a file path such as `docs/images/real/compaction-card.png` or
+  // `src/components/ButtonGroupV2.tsx` otherwise looks like base64 (a `/` is in the alphabet), while a real base64 secret does not hold a
+  // path-shaped segment.
+  /\b[0-9a-f]{32,}\b/i,
+  /(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?!.*\/[a-z]{2,})[A-Za-z0-9+/]{24,}={0,2}(?![\w/+=])/,
 ]
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
 
-/** Passphrases are often ordinary words, so the unquoted form needs length or credential-looking characters; quoted multi-word values are credential-shaped even when plain. This keeps instructions about generating a passphrase pin-able while refusing plausible passphrase values. */
+/**
+ * Passphrases are often ordinary words, so the unquoted form needs length or credential-looking characters; quoted multi-word values are
+ * credential-shaped even when plain. The unquoted value must also END the text (or a full stop ends it), so prose that continues after a
+ * comma — "Generate a passphrase: preferably, use six random words." — stays pinnable, while an isolated
+ * `passphrase = correcthorsebattery` is refused.
+ */
 function passphraseAssignment(text: string): boolean {
   for (const match of text.matchAll(PASSPHRASE_ASSIGNMENT)) {
     const raw = match[1]
     const quoted = raw.startsWith('"') || raw.startsWith("'")
     const value = quoted ? raw.slice(1, -1) : raw
+    // Where the value ends in the original text: a quoted value always ends at its quote; an unquoted one must be followed only by the end
+    // of the line, or a full stop that ends it.
+    if (!quoted) {
+      const after = text.slice((match.index ?? 0) + match[0].length)
+      if (!/^\s*(?:$|\.\s*$|[.,;!?]\s*$)/.test(after)) continue
+    }
     const capitals = (value.match(/[A-Z]/g) || []).length
     if (value.length >= 8 && (quoted || value.length >= 12 || /[0-9]|[^A-Za-z0-9]/.test(value) || capitals >= 2)) return true
   }
@@ -140,20 +181,52 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
       return error instanceof Error ? error.message : String(error)
     }
   }
+  // The stored text of each chat, as written to disk: cleaning and filtering happen on the way OUT, never on the way back in, so a pin the
+  // current screen hides is not erased by an ordinary edit in that chat. `valid` produces the visible list (what the prompt and the panel
+  // show); `stored` is what the file holds.
+  const stored = (pins: unknown): string[] => (Array.isArray(pins) ? pins.filter((pin): pin is string => typeof pin === 'string').slice(0, MAX_PINS) : [])
   // A saved pin is cleaned the way a new one is: control characters fold to a SPACE first, and only then are the invisible ones stripped.
   // Doing it the other way round deleted a C1 line break before `clean` could replace it with a space, so `Do not<U+0085>run tests` came back
   // as `Do notrun tests` — words joined, and a pin that then matched a credential shape disappeared from the list.
   const cleaned = (pin: string): string => clean(withoutHidden(pin.replace(/[\u0080-\u009f]+/g, ' ')))
-  const valid = (pins: unknown): string[] => (Array.isArray(pins) ? pins.filter((pin): pin is string => typeof pin === 'string').map(pin => cleaned(pin)).filter(pin => refusal(pin) === undefined).slice(0, MAX_PINS) : [])
+  const valid = (pins: unknown): string[] => stored(pins).map(pin => cleaned(pin)).filter(pin => refusal(pin) === undefined)
+  // An edit names positions in the VISIBLE list; map each back to the stored entry it came from, so a removal removes the right record and an
+  // add keeps every hidden one.
   const change = (chat: string, apply: (pins: string[]) => PinResult): PinResult => {
     const data = load()
     if (!data) return { ok: false, reason: 'Could not save the pins: the saved ones could not be read, so they were left as they are.' }
-    const result = apply(valid(data.chats[chat]?.pins))
+    const all = stored(data.chats[chat]?.pins)
+    const visible = valid(data.chats[chat]?.pins)
+    // Which stored entries produced a visible line: walk `all` once, in order, and pair each entry whose CLEANED form equals the next visible
+    // line. Entries left unpaired are the hidden ones (they clean to a line that was never shown, or are an extra duplicate).
+    const paired = new Set<number>()
+    let cursor = 0
+    for (let v = 0; v < visible.length; v++) {
+      const shown = visible[v]!
+      while (cursor < all.length && cleaned(all[cursor]!) !== shown) cursor++
+      if (cursor < all.length) {
+        paired.add(cursor)
+        cursor++
+      }
+    }
+    const result = apply(visible)
     if (!result.ok) return result
-    if (result.pins.length === 0) delete data.chats[chat]
-    else data.chats[chat] = { pins: result.pins, updated: now() }
+    // Which stored entries survive: the visible ones the edit kept, plus every entry NO visible line came from. The second group is decided by
+    // POSITION, not by comparing cleaned text: two different stored records can clean to the same visible line, and comparing text would then
+    // duplicate or drop them. Visible entries come first so a new pin is never dropped by the cap; hidden ones ride after them, which is what
+    // makes a successful add always reach the prompt.
+    const keptVisible = new Set(result.pins)
+    const hiddenEntries = all.filter((_, index) => !paired.has(index))
+    // A kept visible pin is stored in its cleaned form (that is what the user sees and what the prompt shows); a hidden record is kept
+    // verbatim so nothing is lost. Visible first, so the cap never drops a pin just added.
+    const keptVisibleEntries = [...keptVisible]
+    const kept = [...keptVisibleEntries, ...hiddenEntries]
+    // The result must describe what `list` will return: the visible entries kept, in order.
+    const visibleKept = keptVisibleEntries
+    if (kept.length === 0) delete data.chats[chat]
+    else data.chats[chat] = { pins: kept, updated: now() }
     const failure = write(data)
-    return failure ? { ok: false, reason: `Could not save the pins: ${failure}` } : result
+    return failure ? { ok: false, reason: `Could not save the pins: ${failure}` } : { ok: true, pins: visibleKept }
   }
   return {
     list: chat => valid(read().chats[chat]?.pins),

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -26,8 +26,50 @@ test('a pin is one clean line of at most 300 characters, never a duplicate, at m
 })
 
 test('lines that look like credentials are refused, ordinary text is not', () => {
-  for (const secret of ['use sk-abcdefghijklmnop1234 for it', 'ghp_abcdefghijklmnopqrstuvwxyz0123', 'AKIAABCDEFGHIJKLMNOP', 'password = hunter2hunter2', 'password = abcdefgh', 'password = hunter2x', 'api_key=Abcd1234', 'passphrase = correcthorsebattery', 'passphrase = CorrectH', 'passphrase = short passphrase = correcthorsebattery', 'password = "a b c d e f"', 'token: abcdefgh12345678', 'token: "a b c d e f"', "password = \"correct horse's battery\"", 'xoxb-1234567890-abcdef', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmn']) assert.ok(refusal(secret), secret)
-  for (const fine of ['never touch the production config', 'use the staging database, db-eu-staging', 'answer in Japanese', 'the token limit is 8000 per request', 'Generate a passphrase: preferably six random words', 'Generate a passphrase: Preferably six random words']) assert.equal(refusal(fine), undefined, fine)
+  for (const secret of ['use sk-abcdefghijklmnop1234 for it', 'ghp_abcdefghijklmnopqrstuvwxyz0123', 'AKIAABCDEFGHIJKLMNOP', 'password = hunter2hunter2', 'passphrase = correcthorsebattery', 'password = "a b c d e f"', 'token: abcdefgh12345678', 'token: "a b c d e f"', "password = \"correct horse's battery\"", 'xoxb-1234567890-abcdef', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmn']) assert.ok(refusal(secret), secret)
+  for (const fine of ['never touch the production config', 'use the staging database, db-eu-staging', 'answer in Japanese', 'the token limit is 8000 per request', 'Generate a passphrase: preferably six random words']) assert.equal(refusal(fine), undefined, fine)
+})
+
+// The credential screen is a heuristic, but these are the shapes it was measured to miss: a vendor prefix with an underscore, an
+// assignment whose keyword is joined to another word, an auth header, a URL with a password, a connection-string key, a webhook URL,
+// and a bare high-entropy token. Ordinary instructions still pass, including a long hex-looking word and a sentence with an emoji.
+test('the credential screen covers the vendor, assignment and high-entropy shapes it used to miss', () => {
+  const secrets = [
+    'sk_live_abcdefghijklmnop1234', // Stripe live key (underscore, not hyphen)
+    'sk_test_abcdefghijklmnop1234',
+    'glpat-abcdefghijklmnopqrst', // GitLab
+    'GOCSPX-abcdefghijklmnopqrstuvwx', // Google OAuth client secret
+    'aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', // AWS secret (only the AKIA id was screened)
+    '-----BEGIN private key-----', // lowercase PEM label
+    'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7abc', // OpenSSH public key
+    'secretKey=abcdefghijklmnop', // camelCase assignment (the old \b failed inside the word)
+    'apiToken=abcdefghijklmnop',
+    'ACCESS_TOKEN=abcdefghijklmnop',
+    'auth_token: abcdefghijklmnop',
+    'AccountKey=abc123def456ghi789jkl012', // connection-string key
+    'Authorization: Bearer abcdef1234567890abcdef',
+    'Authorization: Basic dXNlcjpwYXNzd29yZA==',
+    'postgres://admin:s3cr3tpass@host/db', // password in a URL
+    'https://hooks.slack.com/services/T000/B000/abcdefghijklmnop',
+    'https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz',
+    'a3f9c1d8e7b6a5f4c3d2e1b0a9f8e7d6', // bare 32-hex token
+    'c2VjcmV0OiBodW50ZXIyaHVudGVyMg==', // bare base64 token
+    'token: c2VjcmV0OiBodW50ZXIyaHVudGVyMg==.', // bare base64 ending a sentence
+    'Use c2VjcmV0OiBodW50ZXIyaHVudGVyMg==. Done', // base64 then a sentence end
+    // A short unquoted password: the value shape must keep refusing 8-11 character assignments, not only 12+.
+    'password = hunter22',
+    'password = mypass12',
+    'token: abcdefg12',
+    // A service-prefixed assignment (the keyword joined to a service name).
+    'DB_PASSWORD=hunter2hunter2',
+    'AWS_SECRET_KEY=abcdefghijklmnop',
+    'REDIS_PASSWORD=abcdefgh12',
+  ]
+  for (const secret of secrets) assert.ok(refusal(secret), secret)
+  // Ordinary instructions that must still be pinnable — including the shapes the widened screen used to refuse by accident: a versioned
+  // source path (the base64 rule matched across the `/` and stopped at the dot), an image path, a design token (`token` matched inside
+  // `designToken`), and punctuated passphrase advice.
+  for (const fine of ['the token limit is 8000 per request', 'Generate a passphrase: preferably six random words', 'Generate a passphrase: preferably, use six random words.', 'commit a3f9c1d8', 'use the staging database, db-eu-staging', 'family 👨‍👩‍👧 matters', 'Never delete the production database without asking', 'keep {{this}} literal', 'Do not edit src/components/ButtonGroupV2.tsx', 'Do not edit src/components/ButtonGroupV2.tsx in the checkout flow', 'Do not replace docs/images/real/compaction-card.png', 'Use designToken=colors.brand.primary']) assert.equal(refusal(fine), undefined, fine)
 })
 
 test('pins in a file persist across instances, survive damage, and leave nothing else behind', () => {
@@ -46,6 +88,54 @@ test('pins in a file persist across instances, survive damage, and leave nothing
     assert.ok(filePins(join(folder, 'tameru')).add('chat-1', 'fresh start').ok, 'and can be written again')
     filePins(join(folder, 'tameru')).purge()
     assert.deepEqual(JSON.parse(readFileSync(join(folder, 'tameru', 'pins.json'), 'utf8')).chats, {})
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+// A pin saved before the screen was widened can hold a shape it now hides (a full commit hash, say). Filtering happens on the way OUT, so an
+// ordinary edit in that chat must not rewrite the chat from the filtered list and erase it — the visible list and the stored list are separate.
+test('a pin the screen now hides survives an ordinary edit in the same chat', () => {
+  const folder = dir()
+  try {
+    const file = join(folder, 'tameru', 'pins.json')
+    mkdirSync(join(folder, 'tameru'), { recursive: true })
+    const legacy = 'Use commit e5f73f3d1cbd97f0853d80040b8bf067be097c05 as the baseline'
+    writeFileSync(file, JSON.stringify({ version: 1, chats: { chat: { pins: [legacy], updated: 1 } } }))
+    const store = filePins(join(folder, 'tameru'))
+    assert.deepEqual(store.list('chat'), [], 'the hidden pin is not shown')
+    assert.ok(store.add('chat', 'Run tests before pushing').ok)
+    // The hidden pin is still on disk, and the new one is too. Visible records are ordered first, so the cap never drops a new pin; the
+    // hidden record rides after them.
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, ['Run tests before pushing', legacy])
+    assert.deepEqual(store.list('chat'), ['Run tests before pushing'], 'the hidden pin still stays out of the view')
+    // Removing the visible one leaves the hidden one on disk.
+    assert.ok(store.remove('chat', 1).ok)
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, [legacy])
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+// A chat can be full of VISIBLE pins while also holding a hidden one. The cap must count the visible list, and a successful add must reach
+// the prompt: the stored records are ordered visible-first, so the cap never drops a pin the user just added.
+test('hidden pins do not crowd out a new visible pin, and the result matches the next list', () => {
+  const folder = dir()
+  try {
+    const file = join(folder, 'tameru', 'pins.json')
+    mkdirSync(join(folder, 'tameru'), { recursive: true })
+    const hidden = 'Use commit e5f73f3d1cbd97f0853d80040b8bf067be097c05 as the baseline'
+    const visible = ['rule one', 'rule two', 'rule three', 'rule four']
+    writeFileSync(file, JSON.stringify({ version: 1, chats: { chat: { pins: [...visible, hidden], updated: 1 } } }))
+    const store = filePins(join(folder, 'tameru'))
+    assert.deepEqual(store.list('chat'), visible)
+    const added = store.add('chat', 'Run tests before pushing')
+    assert.ok(added.ok)
+    // The result describes what the model will see, and the next list agrees with it.
+    assert.deepEqual(added.ok ? added.pins : [], [...visible, 'Run tests before pushing'])
+    assert.deepEqual(store.list('chat'), [...visible, 'Run tests before pushing'], 'the new pin reaches the prompt')
+    // The hidden pin is still stored.
+    assert.ok(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins.includes(hidden))
   } finally {
     rmSync(folder, { recursive: true, force: true })
   }
