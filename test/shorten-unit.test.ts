@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { KEPT_PREFIX, RESTORED_PREFIX, type Message, type SessionEvent } from '../src/host/messages.ts'
-import { DEFAULT_SHORTEN, compactionOpen, findCandidates, readSurface, shortenPass, type PassContext, type SessionLike } from '../src/host/shorten.ts'
+import { DEFAULT_SHORTEN, PRECOMPUTE_MAX, compactionOpen, findCandidates, readSurface, rememberExtract, shortenPass, type PassContext, type SessionLike } from '../src/host/shorten.ts'
 import type { CompressRequest, CompressResult } from '../src/shared/protocol.ts'
 
 type LogEvent = SessionEvent & { sourceEventSeqs?: number[] }
@@ -64,6 +64,14 @@ function pass(compress: (request: CompressRequest) => Promise<CompressResult | u
   }
   return { ctx, events, result, nodes }
 }
+
+test('the precomputed extract cache is bounded to one background batch', () => {
+  const cache = new Map<string, Promise<CompressResult | undefined>>()
+  for (let i = 0; i < PRECOMPUTE_MAX + 3; i++) rememberExtract(cache, `item-${i}`, Promise.resolve(undefined))
+  assert.equal(cache.size, PRECOMPUTE_MAX)
+  assert.equal(cache.has('item-0'), false)
+  assert.equal(cache.has(`item-${PRECOMPUTE_MAX + 2}`), true)
+})
 
 test('restored results wait for replies after the restore; held, unread and newest read results are not candidates', () => {
   const { session } = log()
