@@ -22,6 +22,43 @@ test('wire result readers reject missing required fields and default optional me
   assert.deepEqual(fromWireVersion({ engine_version: '1.9.0', protocol: 1 }), { engineVersion: '1.9.0', protocol: 1, python: '', vendoredFrom: null, presets: [] })
 })
 
+// A compromised or buggy worker must not be able to push a number the host trusts into a write: an out-of-range confidence was accepted
+// as-is, a negative token count could make a replacement look like a saving, and an out-of-range plan candidate made the engine reject the
+// whole plan request (`bad_candidate`), silently disabling the pass.
+test('every numeric field of a wire result is bounded, whatever the worker sends', () => {
+  const bounds = (wire: Record<string, unknown>) => fromWireResult({ text: 'x', fail_open: false, sanitized: false, ...wire })!
+  // An out-of-range confidence is UNAVAILABLE (`null`), not clamped: clamping would turn a nonsense score into a plausible one that the host
+  // then accepts a write on. A real probability is kept exactly.
+  assert.equal(bounds({ confidence: -5 }).confidence, null, 'a negative confidence is unavailable')
+  assert.equal(bounds({ confidence: 1e9 }).confidence, null, 'a confidence above 1 is unavailable')
+  assert.equal(bounds({ confidence: NaN }).confidence, null, 'a non-finite confidence is unavailable')
+  assert.equal(bounds({ confidence: 0.42 }).confidence, 0.42, 'a real confidence is kept')
+  assert.equal(bounds({ confidence: 1 }).confidence, 1)
+  assert.equal(bounds({ confidence: 0 }).confidence, 0, 'zero is a real confidence, not "absent"')
+  assert.equal(bounds({ confidence: null }).confidence, null, 'a missing confidence stays absent')
+  assert.equal(bounds({ original_tokens: -1e9 }).originalTokens, 0)
+  assert.equal(bounds({ kept_tokens: -1 }).keptTokens, 0)
+  assert.equal(bounds({ tokens_saved_pct: -500 }).tokensSavedPct, -100)
+  assert.equal(bounds({ tokens_saved_pct: 500 }).tokensSavedPct, 100)
+  assert.equal(bounds({ fact_lines_dropped: -1e9 }).factLinesDropped, 0)
+  assert.equal(bounds({ fact_lines_dropped: 3.7 }).factLinesDropped, 3)
+})
+
+// The host acts on `decision.accept` alone and reads no confidence itself (an architecture test enforces that). A decision that claims
+// `accept` while its reason is a confidence failure is a contradiction: it must become an explicit DECLINE, not be dropped. Dropping it would
+// send the reply through the legacy rule (the fallback for a worker with NO verdict), and a high enough score there would write the extract.
+test('a decision that accepts while reporting a confidence failure becomes an explicit decline', () => {
+  const contradiction = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: false, decision: { accept: true, reason: 'low_confidence', basis: '' } })!
+  assert.deepEqual(contradiction.decision, { accept: false, reason: 'low_confidence', basis: '' }, 'an explicit decline, not a missing verdict')
+  const normal = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: false, decision: { accept: true, reason: 'ok', basis: '' } })!
+  assert.deepEqual(normal.decision, { accept: true, reason: 'ok', basis: '' }, 'a consistent decision is kept')
+  const declining = fromWireResult({ text: 'x', confidence: 0.1, fail_open: false, sanitized: false, decision: { accept: false, reason: 'low_confidence', basis: '' } })!
+  assert.equal(declining.decision?.accept, false, 'a consistent decline is kept')
+  // A reply with NO decision still has none, so the legacy fallback still runs for an older worker.
+  const none = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: false })!
+  assert.equal(none.decision, undefined, 'a missing verdict stays missing')
+})
+
 test('line splitting preserves UTF-8 across every byte boundary and ignores empty CRLF lines', () => {
   const splitter = new LineSplitter()
   const lines: string[] = []

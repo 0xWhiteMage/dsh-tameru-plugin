@@ -158,6 +158,19 @@ function fromWireDecision(value: unknown): Decision | undefined {
   return { accept, reason: reason as DecisionReason, basis: typeof basis === 'string' ? basis : '' }
 }
 
+/**
+ * A decision the host can act on. The host acts on `decision.accept` alone (it reads no confidence itself, by design). A decision that claims
+ * `accept` while its reason is a confidence failure is a contradiction: the host must not follow it, and it must not fall through to the
+ * legacy rule either (that fallback exists for a worker with NO verdict, and a contradictory verdict is not a missing one). It becomes an
+ * explicit decline with the reason the worker gave, so the caller declines for the right reason.
+ */
+function usableDecision(value: unknown): Decision | undefined {
+  const decision = fromWireDecision(value)
+  if (decision === undefined) return undefined
+  if (decision.accept && decision.reason === 'low_confidence') return { ...decision, accept: false }
+  return decision
+}
+
 function fromWireDropped(value: unknown): Dropped[] {
   if (!Array.isArray(value)) return []
   const out: Dropped[] = []
@@ -169,25 +182,38 @@ function fromWireDropped(value: unknown): Dropped[] {
   return out
 }
 
+// The engine is local and isolated, but a compromised or buggy worker must not be able to push a number the host trusts into a write: an
+// out-of-range confidence was accepted, a negative token count could make a replacement look like a saving, and an out-of-range plan
+// candidate made the engine reject the whole plan request (silently disabling the pass). Every numeric field is bounded here.
+const bounded = (value: unknown, low: number, high: number, fallback: number): number =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : fallback
+/**
+ * A confidence is a probability in 0..1, or absent. An out-of-range value is not clamped but treated as UNAVAILABLE (`null`): clamping
+ * would turn a nonsense score into a plausible one, and the host would then accept a write on the strength of a number the engine never
+ * meant. A result whose confidence is unavailable is only written when the engine's own decision accepts it.
+ */
+const confidenceOf = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null
+
 export function fromWireResult(result: Record<string, unknown>): CompressResult | undefined {
   if (typeof result.text !== 'string' || typeof result.fail_open !== 'boolean') return undefined
-  const number = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+  const number = (value: unknown): number => bounded(value, 0, Number.MAX_SAFE_INTEGER, 0)
   return {
     text: result.text,
     failOpen: result.fail_open,
     originalTokens: number(result.original_tokens),
     keptTokens: number(result.kept_tokens),
-    tokensSavedPct: number(result.tokens_saved_pct),
+    tokensSavedPct: bounded(result.tokens_saved_pct, -100, 100, 0),
     risk: typeof result.risk === 'string' ? result.risk : null,
-    confidence: typeof result.confidence === 'number' ? result.confidence : null,
+    confidence: confidenceOf(result.confidence),
     contentType: typeof result.content_type === 'string' ? result.content_type : 'text',
     reasons: Array.isArray(result.reasons) ? result.reasons.filter((r): r is string => typeof r === 'string') : [],
     sanitized: result.sanitized === true,
-    ...(fromWireDecision(result.decision) ? { decision: fromWireDecision(result.decision)! } : {}),
+    ...(usableDecision(result.decision) ? { decision: usableDecision(result.decision)! } : {}),
     ...(typeof result.confidence_basis === 'string' ? { confidenceBasis: result.confidence_basis } : {}),
     ...(typeof result.stable_key === 'string' && result.stable_key !== '' ? { stableKey: result.stable_key } : {}),
     dropped: fromWireDropped(result.dropped),
-    ...(typeof result.fact_lines_dropped === 'number' ? { factLinesDropped: result.fact_lines_dropped } : {}),
+    ...(typeof result.fact_lines_dropped === 'number' ? { factLinesDropped: Math.floor(bounded(result.fact_lines_dropped, 0, Number.MAX_SAFE_INTEGER, 0)) } : {}),
     ...(typeof result.result_schema === 'number' ? { resultSchema: result.result_schema } : {}),
     ...(typeof result.preset === 'string' ? { preset: result.preset } : {}),
     ...(result.screened === true ? { screened: true } : {}),

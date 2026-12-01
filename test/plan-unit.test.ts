@@ -123,3 +123,100 @@ test('the engine\'s malformed decision reason survives the wire', () => {
   const result = fromWireResult({ text: 'x', fail_open: true, decision: { accept: false, reason: 'malformed', basis: 'token counts not numeric' } })
   assert.equal(result?.decision?.reason, 'malformed')
 })
+
+// A longer text is never a shortening, fail-open or not. `fail_open` means "the engine could not analyse this", not "accept whatever it
+// hands back": the ordinary pass has no exemption (shorten.ts), and exempting fail-open let a hostile reply grow the session while the
+// outcome reported negative freedTokens. The plan still writes a STUB for the item (that is its contract: every stock cut is covered), but
+// the long extract must not be what lands.
+test('a fail_open reply longer than the original is declined as an extract, so a stub lands instead', async () => {
+  const { ctx, events, result } = planWorld()
+  const longReply = 'Z'.repeat(output.length * 2)
+  ctx.client.compress = async () => fromWireResult({ text: longReply, fail_open: true, confidence: 1, sanitized: false, decision: { accept: true, reason: 'fail_open', basis: '' } })
+  ctx.client.plan = async request => ({
+    event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+    actions: request.items.filter(item => item.stockAction === 'cut').map(item => ({ id: item.id, event: 'trigger', action: 'extract' as const, reason: 'ok', pHat: null, V: null, L: null })),
+    predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+  })
+  const observed: Array<{ kind: string; reason?: string }> = []
+  ctx.observe = event => observed.push(event as { kind: string; reason?: string })
+  const outcome = await planPass(ctx)
+  // The long reply was declined as an extract...
+  assert.ok(observed.some(event => event.kind === 'decline' && event.reason === 'not_enough_tokens'), 'the long extract is declined')
+  // ...so the replacement that lands is the stock stub, not the 44,000-character reply.
+  const replacement = outcome.kind === 'applied' ? events[outcome.applied[0]!.replacementSeq]! : undefined
+  assert.ok(replacement, 'the item is still covered (a stub is written)')
+  const text = replacement!.data.message!.content[0]!.text!
+  assert.ok(!text.includes(longReply.slice(0, 100)), 'the long reply is not the replacement')
+  assert.ok(text.includes('[... tool result middle pruned ...]'), 'the stock stub is what landed')
+  assert.ok(text.length < output.length, 'the stub is shorter than the original')
+  assert.equal(events[result.seq]!.data.message!.content[0]!.text, output, 'the original row is untouched')
+})
+
+test('a fail_open reply shorter than the original is still written', async () => {
+  const { ctx, events, result } = planWorld()
+  ctx.client.compress = async () => fromWireResult({ text: 'short extract', fail_open: true, confidence: 1, sanitized: false, decision: { accept: true, reason: 'fail_open', basis: '' } })
+  ctx.client.plan = async request => ({
+    event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+    actions: request.items.filter(item => item.stockAction === 'cut').map(item => ({ id: item.id, event: 'trigger', action: 'extract' as const, reason: 'ok', pHat: null, V: null, L: null })),
+    predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+  })
+  const outcome = await planPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  assert.ok(outcome.kind === 'applied' && outcome.freedTokens > 0, 'a real shortening reports positive freed tokens')
+  // The replacement is a NEW log row (the original row is never rewritten): the read-original header plus the extract.
+  const replacement = events[outcome.kind === 'applied' ? outcome.applied[0]!.replacementSeq : -1]!
+  assert.match(replacement.data.message!.content[0]!.text!, /^\[Tameru: shortened from [\d,]+ to [\d,]+ characters; read the original with tameru_read_original ref=\d+\]\nshort extract$/)
+  assert.equal(events[result.seq]!.data.message!.content[0]!.text, output, 'the original row is untouched')
+})
+
+// The worker's 16 MiB line cap is a BYTE limit, while the engine's `too_large` boundary is a CODE POINT one. A result of 4-byte characters
+// can be under 8M code points and still over 16 MiB of UTF-8 — the ordinary pass detects that and writes the read-original header; the plan
+// pass used to send the request anyway, get a `too_large` error, and stub the item with no `ref=`, losing the model's only way back.
+test('a result over the worker byte cap plans to the read-original header, with its reference', async () => {
+  const { ctx, events, session, result } = planWorld()
+  // 6,000,000 astral characters: 6M code points (under the 8M limit) but 24 MB of UTF-8 (over 16 MiB).
+  const huge = '\u{1f600}'.repeat(6_000_000)
+  events[result.seq]!.data.message!.content = [{ type: 'text', text: huge }]
+  const compresses: string[] = []
+  ctx.client.compress = async request => { compresses.push(request.text.slice(0, 4)); return undefined }
+  ctx.client.plan = async request => ({
+    event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+    actions: request.items.filter(item => item.stockAction === 'cut').map(item => ({ id: item.id, event: 'trigger', action: 'stub' as const, reason: 'too_large', pHat: null, V: null, L: null })),
+    predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+  })
+  const outcome = await planPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  assert.deepEqual(compresses, [], 'no engine call is sent for a result over the wire cap')
+  const replacement = outcome.kind === 'applied' ? events[outcome.applied[0]!.replacementSeq]! : undefined
+  const text = replacement?.data.message?.content[0]?.text ?? ''
+  assert.match(text, /too large to analyse/, 'the header is written')
+  assert.match(text, new RegExp(`ref=${result.seq}`), 'the read-original reference is present')
+})
+
+// The header advertises a reference `tameru_read_original` will accept, which is the ROOT of the replacement chain, not the node the pass
+// is looking at. A restored result is its own event, so a header naming that event would send the model to a reference the tool rejects.
+test('a header for an oversized restored result names the original, which the read tool accepts', async () => {
+  const { ctx, events, result, session } = planWorld()
+  const original = result.seq
+  // A restore of that result: a new event citing the original first, exactly as `hold()` writes it.
+  const restored = session.append('tool/result', {
+    message: { role: 'tool', content: [{ type: 'text', text: `[Tameru: restored in full at the user's request; reference ${original}]\n${output}` }], source: { kind: 'tool', name: 'bash', callId: 'build' } },
+  }, { surfaceOp: { op: 'replace', startSeq: original, endSeq: original }, sourceEventSeqs: [original, original] })
+  // Make it too large to analyse, so the header path is taken.
+  const huge = '\u{1f600}'.repeat(6_000_000)
+  events[restored.seq]!.data.message!.content = [{ type: 'text', text: huge }]
+  ctx.client.compress = async () => undefined
+  ctx.client.plan = async request => ({
+    event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+    actions: request.items.filter(item => item.stockAction === 'cut').map(item => ({ id: item.id, event: 'trigger', action: 'stub' as const, reason: 'too_large', pHat: null, V: null, L: null })),
+    predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+  })
+  const outcome = await planPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  const replacement = outcome.kind === 'applied' ? events[outcome.applied[0]!.replacementSeq]! : undefined
+  const text = replacement?.data.message?.content[0]?.text ?? ''
+  assert.match(text, /too large to analyse/, 'the header is written')
+  // The reference must be the ORIGINAL, not the restore event, because `readOriginal` resolves by root.
+  assert.match(text, new RegExp(`ref=${original}(?!\\d)`), 'the header names the original result')
+  assert.doesNotMatch(text, new RegExp(`ref=${restored.seq}(?!\\d)`), 'not the restore event')
+})
