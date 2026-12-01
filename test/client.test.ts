@@ -349,6 +349,7 @@ test('the dock uses the document locale and keeps the pins warning visible even 
   assert.equal(find(card, n => n.type === 'input').length, 0)
   const withRoom = renderBar({ primitives: {}, state: { ...state, pins: [] }, lang: 'zh-CN', openTab: 'pins' })
   const [input] = find(withRoom, n => n.type === 'input')
-  assert.equal(input.props.maxLength, 300)
+  assert.equal(input.props.maxLength, undefined)
+  assert.equal(typeof input.props.onChange, 'function')
   assert.equal(input.props['aria-label'], '一条 AI 必须始终看到的规则…')
 })

@@ -4,6 +4,14 @@ import { POLICIES, STRENGTHS, strengthFor, type Policy, type StrengthId, type St
 
 export type Json = Record<string, any>
 
+/** Unicode code points, the same unit the host's pin limits use. Input strings here are capped small. */
+export const pinChars = (text: string): number => Array.from(text).length
+
+/** The first `max` code points of a pin being typed, never ending inside an astral character. */
+export function pinPrefix(text: string, max: number): string {
+  return pinChars(text) <= max ? text : Array.from(text).slice(0, max).join('')
+}
+
 /** `<1K` below a thousand characters, whole K up to 999,999, whole M above. Always short enough for a 40 px column. */
 export function compactChars(chars: number): string {
   if (!Number.isFinite(chars) || chars < 0) return '<1K'

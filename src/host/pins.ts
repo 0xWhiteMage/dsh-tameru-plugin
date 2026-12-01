@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { hasHidden, withoutHidden } from './messages.ts'
 import { readPrivate, writePrivate } from './state-file.ts'
+import { codePointLength } from './stub.ts'
 
 /** Lines the user pins stay in the system prompt, which no summary replaces, so they survive every compaction word for word. */
 export const MAX_PINS = 5
@@ -92,7 +93,8 @@ export const HIDDEN_REFUSAL = 'That line holds invisible characters (such as bid
 export function refusal(text: string): string | undefined {
   if (text.trim().length === 0) return 'There is nothing to pin.'
   if (hasHidden(text)) return HIDDEN_REFUSAL
-  if (text.length > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${text.length}).`
+  const chars = codePointLength(text)
+  if (chars > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${chars}).`
   if (SECRET_SHAPES.some(shape => shape.test(text)) || passphraseAssignment(text)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
   return undefined
 }
@@ -112,7 +114,7 @@ function addTo(pins: string[], raw: string): PinResult {
   if (refused) return { ok: false, reason: refused }
   if (pins.length >= MAX_PINS) return { ok: false, reason: `You already have ${MAX_PINS} pins; /tameru unpin N removes one.` }
   if (pins.includes(text)) return { ok: false, reason: 'That line is already pinned.' }
-  if (pins.reduce((sum, pin) => sum + pin.length, text.length) > MAX_PIN_TOTAL_CHARS) return { ok: false, reason: `Pins together can be at most ${MAX_PIN_TOTAL_CHARS} characters.` }
+  if (pins.reduce((sum, pin) => sum + codePointLength(pin), codePointLength(text)) > MAX_PIN_TOTAL_CHARS) return { ok: false, reason: `Pins together can be at most ${MAX_PIN_TOTAL_CHARS} characters.` }
   return { ok: true, pins: [...pins, text] }
 }
 
