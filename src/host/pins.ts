@@ -63,12 +63,23 @@ const SECRET_SHAPES: RegExp[] = [
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
 
-/** Passphrases are often ordinary words, so the unquoted form needs length or credential-looking characters; quoted multi-word values are credential-shaped even when plain. This keeps instructions about generating a passphrase pin-able while refusing plausible passphrase values. */
+/**
+ * Passphrases are often ordinary words, so the unquoted form needs length or credential-looking characters; quoted multi-word values are
+ * credential-shaped even when plain. The unquoted value must also END the text (or a full stop ends it), so prose that continues after a
+ * comma — "Generate a passphrase: preferably, use six random words." — stays pinnable, while an isolated
+ * `passphrase = correcthorsebattery` is refused.
+ */
 function passphraseAssignment(text: string): boolean {
   for (const match of text.matchAll(PASSPHRASE_ASSIGNMENT)) {
     const raw = match[1]
     const quoted = raw.startsWith('"') || raw.startsWith("'")
     const value = quoted ? raw.slice(1, -1) : raw
+    // Where the value ends in the original text: a quoted value always ends at its quote; an unquoted one must be followed only by the end
+    // of the line, or a full stop that ends it.
+    if (!quoted) {
+      const after = text.slice((match.index ?? 0) + match[0].length)
+      if (!/^\s*(?:$|\.\s*$|[.,;!?]\s*$)/.test(after)) continue
+    }
     const capitals = (value.match(/[A-Z]/g) || []).length
     if (value.length >= 8 && (quoted || value.length >= 12 || /[0-9]|[^A-Za-z0-9]/.test(value) || capitals >= 2)) return true
   }
@@ -186,25 +197,32 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
     if (!data) return { ok: false, reason: 'Could not save the pins: the saved ones could not be read, so they were left as they are.' }
     const all = stored(data.chats[chat]?.pins)
     const visible = valid(data.chats[chat]?.pins)
-    // The stored entry behind each visible one, by index: a hidden entry keeps its place in `all` but not in `visible`.
-    const originOf = new Map<number, string>()
+    // Which stored entries produced a visible line: walk `all` once, in order, and pair each entry whose CLEANED form equals the next visible
+    // line. Entries left unpaired are the hidden ones (they clean to a line that was never shown, or are an extra duplicate).
+    const paired = new Set<number>()
     let cursor = 0
-    for (const shown of visible) {
-      while (cursor < all.length && clean(withoutHidden(all[cursor]!)) !== shown) cursor++
-      if (cursor < all.length) originOf.set(visible.indexOf(shown), all[cursor]!)
+    for (let v = 0; v < visible.length; v++) {
+      const shown = visible[v]!
+      while (cursor < all.length && cleaned(all[cursor]!) !== shown) cursor++
+      if (cursor < all.length) {
+        paired.add(cursor)
+        cursor++
+      }
     }
-    const before = visible
     const result = apply(visible)
     if (!result.ok) return result
-    // Which stored entries survive: every hidden one, plus the visible ones the edit kept. The VISIBLE ones come first so that a new pin is
-    // never dropped by the cap — hidden records ride along after them, which is what makes a successful add always reach the prompt. Hidden
-    // records beyond the cap are the ones that fall off (they are already hidden from the model, so nothing visible is lost).
+    // Which stored entries survive: the visible ones the edit kept, plus every entry NO visible line came from. The second group is decided by
+    // POSITION, not by comparing cleaned text: two different stored records can clean to the same visible line, and comparing text would then
+    // duplicate or drop them. Visible entries come first so a new pin is never dropped by the cap; hidden ones ride after them, which is what
+    // makes a successful add always reach the prompt.
     const keptVisible = new Set(result.pins)
-    const hidden = all.filter(pin => !visible.includes(clean(withoutHidden(pin))))
-    const kept = [...[...keptVisible].map(pin => originOf.get(before.indexOf(pin)) ?? pin), ...hidden]
-    // The result must describe what `list` will return, not what was proposed: the visible part is capped at MAX_PINS, so a caller never
-    // reports success for a pin the model will not see.
-    const visibleKept = kept.slice(0, MAX_PINS).filter(pin => !hidden.includes(pin))
+    const hiddenEntries = all.filter((_, index) => !paired.has(index))
+    // A kept visible pin is stored in its cleaned form (that is what the user sees and what the prompt shows); a hidden record is kept
+    // verbatim so nothing is lost. Visible first, so the cap never drops a pin just added.
+    const keptVisibleEntries = [...keptVisible]
+    const kept = [...keptVisibleEntries, ...hiddenEntries]
+    // The result must describe what `list` will return: the visible entries kept, in order.
+    const visibleKept = keptVisibleEntries
     if (kept.length === 0) delete data.chats[chat]
     else data.chats[chat] = { pins: kept, updated: now() }
     const failure = write(data)

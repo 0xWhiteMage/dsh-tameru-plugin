@@ -69,7 +69,9 @@ test('a saved pin keeps its word boundaries when a C1 line break is folded', () 
     assert.ok(onDisk.chats.chat.pins.some((pin: string) => pin.includes(NEL)), 'the raw file is untouched by reading')
     assert.ok(pins.add('chat', 'Run tests before pushing').ok)
     const after = JSON.parse(readFileSync(join(folder, 'pins.json'), 'utf8'))
+    // The edit writes the cleaned form, and the new pin is kept: the visible list and the file agree, with no duplicate from the fold.
     assert.deepEqual(after.chats.chat.pins, ['Do not run tests', 'Use pass word: placeholder', 'Run tests before pushing'])
+    assert.deepEqual(pins.list('chat'), ['Do not run tests', 'Use pass word: placeholder', 'Run tests before pushing'])
   } finally {
     rmSync(folder, { recursive: true, force: true })
   }
