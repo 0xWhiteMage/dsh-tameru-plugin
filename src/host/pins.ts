@@ -43,7 +43,7 @@ const SECRET_SHAPES: RegExp[] = [
   // (no spaces) with a digit or a separator, or a single 8+ character word that ENDS the line or is followed by a full stop and then the end —
   // so `password = hunter22` and `passphrase = correcthorsebattery` are refused, while "Generate a passphrase: preferably, use six random
   // words." (prose continues after the comma) passes.
-  /(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)\s*[:=]\s*(?!\d+\s*-?\s*(?:character|char|chars)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$))))/i,
+  /(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)\s*[:=]\s*(?!\d+\s*-?\s*(?:characters|character|chars|char)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$))))/i,
   // An HTTP auth header: `Authorization: Bearer …`, `Authorization: Basic …`.
   /\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S{8,}/i,
   // A URL with a password in it: `postgres://user:pass@host/db`, `https://key:secret@…`.
@@ -62,8 +62,8 @@ const SECRET_SHAPES: RegExp[] = [
 ]
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
-const MULTIWORD_PASSPHRASE_ASSIGNMENT = /^\s*(?:password|passwd|passphrase)\s*[:=]\s*(\S+(?:\s+\S+)+)\s*[.!?]?\s*$/i
-const PASSWORD_LENGTH_POLICY_VALUE = /^\d+\s*-?\s*(?:character|char|chars)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$/i
+const MULTIWORD_PASSPHRASE_ASSIGNMENT = /^\s*(?:password|passwd|passphrase)\s*[:=]\s*(\S+(?:\s+\S+)+?)\s*[.!?]?\s*$/i
+const PASSWORD_LENGTH_POLICY_VALUE = /^(?:(?:use|choose|prefer|requires?|required|must|should|be|is|at|least|most|minimum|maximum|of|an?|no|more|fewer|than)\s+)*\d+\s*-?\s*(?:characters|character|chars|char)\b(?:\s+(?:minimum|min|maximum|max|or|more|fewer|with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$/i
 
 /**
  * Passphrases are often ordinary words, so the unquoted form needs length or credential-looking characters; quoted multi-word values are
