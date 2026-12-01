@@ -62,6 +62,8 @@ const SECRET_SHAPES: RegExp[] = [
 ]
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
+const MULTIWORD_PASSPHRASE_ASSIGNMENT = /^\s*(?:password|passwd|passphrase)\s*[:=]\s*(\S+(?:\s+\S+)+)\s*[.!?]?\s*$/i
+const PASSWORD_LENGTH_POLICY_VALUE = /^\d+\s*-?\s*(?:character|char|chars)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$/i
 
 /**
  * Passphrases are often ordinary words, so the unquoted form needs length or credential-looking characters; quoted multi-word values are
@@ -69,6 +71,11 @@ const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|
  * comma — "Generate a passphrase: preferably, use six random words." — stays pinnable, while an isolated
  * `passphrase = correcthorsebattery` is refused.
  */
+function multiwordPassphraseAssignment(text: string): boolean {
+  const match = MULTIWORD_PASSPHRASE_ASSIGNMENT.exec(text)
+  return match !== null && !PASSWORD_LENGTH_POLICY_VALUE.test(match[1] ?? '')
+}
+
 function passphraseAssignment(text: string): boolean {
   for (const match of text.matchAll(PASSPHRASE_ASSIGNMENT)) {
     const raw = match[1]
@@ -93,7 +100,7 @@ export function refusal(text: string): string | undefined {
   if (text.trim().length === 0) return 'There is nothing to pin.'
   if (hasHidden(text)) return HIDDEN_REFUSAL
   if (text.length > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${text.length}).`
-  if (SECRET_SHAPES.some(shape => shape.test(text)) || passphraseAssignment(text)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
+  if (SECRET_SHAPES.some(shape => shape.test(text)) || passphraseAssignment(text) || multiwordPassphraseAssignment(text)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
   return undefined
 }
 

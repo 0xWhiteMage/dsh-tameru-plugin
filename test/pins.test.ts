@@ -61,6 +61,8 @@ test('the credential screen covers the vendor, assignment and high-entropy shape
     'password = mypass12',
     'token: abcdefg12',
     'password = 16-character abc123SECRET',
+    'passphrase = correct horse battery',
+    'passphrase = correct horse battery 123!',
     'DB_PASSWORD=16-character minimum',
     'apiToken: 16-character minimum',
     // A service-prefixed assignment (the keyword joined to a service name).
