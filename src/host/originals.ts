@@ -151,6 +151,23 @@ export const DEFAULT_READ_CHARS = 8_000
 
 export type ReadResult = { ok: true; text: string; offset: number; end: number; total: number } | { ok: false; reason: string }
 
+const codePointWidth = (text: string, index: number): number => {
+  const lead = text.charCodeAt(index)
+  const trail = index + 1 < text.length ? text.charCodeAt(index + 1) : 0
+  return (lead & 0xfc00) === 0xd800 && (trail & 0xfc00) === 0xdc00 ? 2 : 1
+}
+
+/** The first `max` code points of `text`, never ending in half of a surrogate pair. */
+export function codePointPrefix(text: string, max: number): { text: string; truncated: boolean } {
+  let index = 0
+  let count = 0
+  while (index < text.length && count < max) {
+    index += codePointWidth(text, index)
+    count++
+  }
+  return { text: text.slice(0, index), truncated: index < text.length }
+}
+
 /** A paging window measured in code points, never splitting a surrogate pair. Lone surrogates remain single broken units. */
 export function codePointWindow(text: string, offset = 0, limit = DEFAULT_READ_CHARS): { text: string; offset: number; end: number; total: number } {
   const wantedStart = Math.max(0, Number.isInteger(offset) ? offset : 0)
@@ -162,9 +179,7 @@ export function codePointWindow(text: string, offset = 0, limit = DEFAULT_READ_C
   while (index < text.length) {
     if (codePoints === wantedStart && startIndex === undefined) startIndex = index
     if (codePoints === wantedStart + size && endIndex === undefined) endIndex = index
-    const lead = text.charCodeAt(index)
-    const trail = index + 1 < text.length ? text.charCodeAt(index + 1) : 0
-    index += (lead & 0xfc00) === 0xd800 && (trail & 0xfc00) === 0xdc00 ? 2 : 1
+    index += codePointWidth(text, index)
     codePoints++
   }
   const start = Math.min(wantedStart, codePoints)
