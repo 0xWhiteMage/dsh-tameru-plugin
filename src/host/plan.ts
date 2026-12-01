@@ -198,7 +198,7 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
         redactSecrets: REDACT_SECRETS,
         queryParts: queryPartsFor(lookup, item.index, callId(item)),
         deriveSelectorQuery: true,
-      })))
+      }))
       fired++
     }
   }
