@@ -176,6 +176,22 @@ test('a full visible list does not push inactive stored pins out of the next edi
   }
 })
 
+test('removing a pin promotes valid overflow into the result and the next list', () => {
+  const folder = dir()
+  try {
+    const file = join(folder, 'tameru', 'pins.json')
+    mkdirSync(join(folder, 'tameru'), { recursive: true })
+    writeFileSync(file, JSON.stringify({ version: 1, chats: { chat: { pins: ['one', 'two', 'three', 'four', 'five', 'six'], updated: 1 } } }))
+    const store = filePins(join(folder, 'tameru'))
+    const removed = store.remove('chat', 1)
+    assert.ok(removed.ok)
+    assert.deepEqual(removed.ok ? removed.pins : [], ['two', 'three', 'four', 'five', 'six'])
+    assert.deepEqual(store.list('chat'), ['two', 'three', 'four', 'five', 'six'])
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
 test('a folder that cannot be written gives an error message, not an exception', () => {
   const folder = dir()
   try {

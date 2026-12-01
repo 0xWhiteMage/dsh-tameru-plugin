@@ -223,8 +223,9 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
     // and an unrelated edit must not erase one. Visible first, so the cap never drops a pin just added.
     const keptVisibleEntries = [...result.pins]
     const kept = [...keptVisibleEntries, ...hiddenEntries]
-    // The result must describe what `list` will return: the visible entries kept, in order.
-    const visibleKept = keptVisibleEntries
+    // The result must describe what `list` will return. Recompute it from every surviving record so a valid
+    // overflow row moves into a slot opened by the edit instead of being left out of the reply.
+    const visibleKept = valid(kept)
     if (kept.length === 0) delete data.chats[chat]
     else data.chats[chat] = { pins: kept, updated: now() }
     const failure = write(data)
