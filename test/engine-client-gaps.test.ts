@@ -3,6 +3,8 @@ import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { EngineClient, type WorkerProcess } from '../src/host/engine-client.ts'
 import { harnessWorkerSpawn, LineSplitter } from '../src/host/process.ts'
+import { readOriginal } from '../src/host/originals.ts'
+import { shortenedText, type SessionLike } from '../src/host/shorten.ts'
 import { fromWireResult, fromWireVersion, toWire } from '../src/shared/protocol.ts'
 
 test('wire requests contain only the permitted fields with false and zero preserved', () => {
@@ -59,6 +61,20 @@ test('a decision that accepts while reporting a confidence failure becomes an ex
   assert.equal(none.decision, undefined, 'a missing verdict stays missing')
 })
 
+// A lone surrogate is valid UTF-16 but not valid Unicode, and every UTF-8 encode (the HTTP body, a log write) turns it into U+FFFD, so the
+// bytes the model receives differ from what the host built. A worker reply is repaired at the boundary.
+test('a lone surrogate in a worker reply is repaired before it reaches the session', () => {
+  const result = fromWireResult({ text: 'a lone \ud800 here', fail_open: false, sanitized: false, confidence: 1, dropped: [['log', 3, 'line \udc00 x']], decision: { accept: true, reason: 'ok' } })!
+  assert.equal(result.text.isWellFormed(), true, 'the extract text is well-formed')
+  assert.equal(Buffer.from(result.text, 'utf8').toString('utf8'), result.text, 'a UTF-8 encode changes nothing')
+  assert.match(result.text, /a lone . here/)
+  assert.equal(result.dropped[0]!.where.isWellFormed(), true, 'the dropped locator is well-formed too')
+  assert.equal(result.dropped[0]!.category.isWellFormed(), true)
+  // A well-formed reply is untouched, byte for byte.
+  const clean = fromWireResult({ text: 'emoji \u{1f600} and text', fail_open: false, sanitized: false })!
+  assert.equal(clean.text, 'emoji \u{1f600} and text')
+})
+
 test('line splitting preserves UTF-8 across every byte boundary and ignores empty CRLF lines', () => {
   const splitter = new LineSplitter()
   const lines: string[] = []
@@ -66,6 +82,53 @@ test('line splitting preserves UTF-8 across every byte boundary and ignores empt
   assert.deepEqual(lines, ['日本語😀', 'second'])
   splitter.push('\n', line => lines.push(line))
   assert.deepEqual(lines, ['日本語😀', 'second', 'unfinished'])
+})
+
+// End to end through the plugin's own readers: a repaired extract is written as a replacement, the persisted text and the model-visible text
+// are identical and well-formed, and read-original still returns the original byte for byte.
+test('a repaired extract reaches the session well-formed, and read-original still returns the original', () => {
+  const originalText = 'ORIGINAL: build line\nERROR: build failed\n' + 'filler line\n'.repeat(50)
+  const events: Array<{ seq: number; type: string; data: any; sourceEventSeqs?: number[] }> = []
+  const nodes: number[] = []
+  const append = (type: string, data: any, options?: { sourceEventSeqs?: number[]; surfaceOp?: { op: 'replace'; startSeq: number; endSeq: number } }) => {
+    const { sourceEventSeqs, surfaceOp } = options ?? {}
+    const event = { seq: events.length, type, data, ...(sourceEventSeqs ? { sourceEventSeqs } : {}) }
+    if (surfaceOp) {
+      const start = nodes.indexOf(surfaceOp.startSeq)
+      const end = nodes.indexOf(surfaceOp.endSeq)
+      nodes.splice(start, end - start + 1, event.seq)
+    } else if (data?.message) nodes.push(event.seq)
+    events.push(event)
+    return event
+  }
+  const session = {
+    surface: { nodes, replaceGeneration: 0 },
+    get seq() { return events.length },
+    eventAt: (seq: number) => events[seq],
+    deriveEventMessage: (event: any) => event.data?.message ?? null,
+    append,
+  } as unknown as SessionLike
+  append('user/message', { message: { role: 'user', content: [{ type: 'text', text: 'Find the build error.' }] } })
+  append('assistant/message', { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'build', name: 'bash', arguments: 'npm run build' }] } })
+  const result = append('tool/result', { message: { role: 'tool', content: [{ type: 'text', text: originalText }], source: { kind: 'tool', name: 'bash', callId: 'build' } } })
+  append('assistant/message', { message: { role: 'assistant', content: [{ type: 'text', text: 'I read the output.' }] } })
+  // The worker hands back an extract with a lone surrogate; the wire reader repairs it.
+  const repaired = fromWireResult({ text: 'extract with a lone \ud800 surrogate', fail_open: false, sanitized: false, confidence: 1, decision: { accept: true, reason: 'ok', basis: '' } })!
+  assert.equal(repaired.text.isWellFormed(), true, 'the repaired extract is well-formed')
+  // The replacement the plugin builds from it is well-formed, and a UTF-8 encode changes nothing.
+  const newText = shortenedText(originalText, repaired.text, result.seq, [])
+  assert.equal(newText.isWellFormed(), true)
+  assert.equal(Buffer.from(newText, 'utf8').toString('utf8'), newText)
+  const replacement = append('tool/result', { message: { ...result.data.message, content: [{ type: 'text', text: newText }] } },
+    { surfaceOp: { op: 'replace', startSeq: result.seq, endSeq: result.seq }, sourceEventSeqs: [result.seq, result.seq] })
+  // What the model receives is exactly the persisted replacement, and it is well-formed too.
+  const modelText = events[nodes.find(seq => seq === replacement.seq) ?? replacement.seq]!.data.message.content[0].text
+  assert.equal(modelText, newText, 'the persisted replacement and the model-visible text are identical')
+  assert.equal(modelText.isWellFormed(), true, 'the model-visible text is well-formed')
+  // read-original still returns the ORIGINAL text, byte for byte.
+  const read = readOriginal(session, result.seq, 0, 10_000)
+  assert.equal(read.ok, true)
+  assert.ok(read.ok && read.text === originalText, 'read-original returns the original')
 })
 
 for (const web of [false, true]) {
