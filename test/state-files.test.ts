@@ -8,6 +8,8 @@ import { filePins } from '../src/host/pins.ts'
 import { loadSaved, readSaved, writeSaved } from '../src/host/saved-settings.ts'
 
 const posix = process.platform !== 'win32'
+// The absolute path the plugin itself uses, so a planted icacls on the child PATH cannot be what the test exercises.
+const icacls = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe')
 const mode = (path: string): number => statSync(path).mode & 0o777
 
 test('pins and settings are written readable by their owner only, in a folder only the owner can open', { skip: !posix && 'POSIX modes only' }, () => {
@@ -28,21 +30,25 @@ test('pins and settings are written readable by their owner only, in a folder on
 })
 
 // On Windows there is no mode bit to set: the folder inherits its access list from the user's profile. The plugin replaces that list with
-// one that names this user (plus SYSTEM and Administrators, which the OS needs) and nothing else, so a profile folder shared with another
-// account no longer lets them read the pins. Best effort: a missing icacls leaves the folder as it was.
-test('on Windows the state folder loses its inherited access list', { skip: posix && 'Windows ACL only' }, () => {
+// one that names this user (plus SYSTEM and Administrators, which the OS needs) and nothing else. An explicit grant for another account
+// survives `inheritance:r` alone, so the list is reset first — and the result is checked, not assumed.
+test('on Windows the state folder loses its inherited access list and any explicit foreign grant', { skip: posix && 'Windows ACL only' }, () => {
   const root = mkdtempSync(join(tmpdir(), 'tameru-acl-'))
   try {
     const folder = join(root, 'tameru')
     mkdirSync(folder, { recursive: true })
-    const before = execFileSync('icacls', [folder], { encoding: 'utf8' })
-    // The inherited entries carry an `(I)` marker; after tightening there is none left.
+    // A grant for a well-known account that is not the user, planted explicitly on the folder.
+    execFileSync(icacls, [folder, '/grant', 'BUILTIN\\Users:(OI)(CI)R'], { encoding: 'utf8' })
+    const before = execFileSync(icacls, [folder], { encoding: 'utf8' })
     assert.match(before, /\(I\)/, 'the folder starts with an inherited access list')
+    assert.match(before, /BUILTIN\\Users/i, 'and an explicit foreign grant')
     // Reading through the plugin's own path calls securePrivateDir, which tightens the list once.
     assert.deepEqual(readSaved(folder), {})
-    const after = execFileSync('icacls', [folder], { encoding: 'utf8' })
+    const after = execFileSync(icacls, [folder], { encoding: 'utf8' })
     assert.doesNotMatch(after, /\(I\)/, 'no inherited entry remains')
+    assert.doesNotMatch(after, /BUILTIN\\Users/i, 'the explicit foreign grant is gone')
     assert.match(after, new RegExp(process.env.USERNAME ?? 'User'), 'this user is named explicitly')
+    assert.match(after, /SYSTEM/i, 'SYSTEM is kept, which the OS needs')
     // A second access is cheap: the folder is not tightened again.
     const started = Date.now()
     assert.deepEqual(readSaved(folder), {})
