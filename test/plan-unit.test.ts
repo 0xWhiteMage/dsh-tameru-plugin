@@ -192,3 +192,31 @@ test('a result over the worker byte cap plans to the read-original header, with 
   assert.match(text, /too large to analyse/, 'the header is written')
   assert.match(text, new RegExp(`ref=${result.seq}`), 'the read-original reference is present')
 })
+
+// The header advertises a reference `tameru_read_original` will accept, which is the ROOT of the replacement chain, not the node the pass
+// is looking at. A restored result is its own event, so a header naming that event would send the model to a reference the tool rejects.
+test('a header for an oversized restored result names the original, which the read tool accepts', async () => {
+  const { ctx, events, result, session } = planWorld()
+  const original = result.seq
+  // A restore of that result: a new event citing the original first, exactly as `hold()` writes it.
+  const restored = session.append('tool/result', {
+    message: { role: 'tool', content: [{ type: 'text', text: `[Tameru: restored in full at the user's request; reference ${original}]\n${output}` }], source: { kind: 'tool', name: 'bash', callId: 'build' } },
+  }, { surfaceOp: { op: 'replace', startSeq: original, endSeq: original }, sourceEventSeqs: [original, original] })
+  // Make it too large to analyse, so the header path is taken.
+  const huge = '\u{1f600}'.repeat(6_000_000)
+  events[restored.seq]!.data.message!.content = [{ type: 'text', text: huge }]
+  ctx.client.compress = async () => undefined
+  ctx.client.plan = async request => ({
+    event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+    actions: request.items.filter(item => item.stockAction === 'cut').map(item => ({ id: item.id, event: 'trigger', action: 'stub' as const, reason: 'too_large', pHat: null, V: null, L: null })),
+    predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+  })
+  const outcome = await planPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  const replacement = outcome.kind === 'applied' ? events[outcome.applied[0]!.replacementSeq]! : undefined
+  const text = replacement?.data.message?.content[0]?.text ?? ''
+  assert.match(text, /too large to analyse/, 'the header is written')
+  // The reference must be the ORIGINAL, not the restore event, because `readOriginal` resolves by root.
+  assert.match(text, new RegExp(`ref=${original}(?!\\d)`), 'the header names the original result')
+  assert.doesNotMatch(text, new RegExp(`ref=${restored.seq}(?!\\d)`), 'not the restore event')
+})

@@ -158,6 +158,18 @@ function fromWireDecision(value: unknown): Decision | undefined {
   return { accept, reason: reason as DecisionReason, basis: typeof basis === 'string' ? basis : '' }
 }
 
+/**
+ * A decision the host can act on. The host acts on `decision.accept` alone (it reads no confidence itself, by design), so a decision that
+ * claims `accept` while its reason is a confidence failure is a contradiction the host must not follow: it would write a result the engine's
+ * own gate declined. Such a decision is dropped, which makes the caller fall back to the legacy rule and decline.
+ */
+function usableDecision(value: unknown): Decision | undefined {
+  const decision = fromWireDecision(value)
+  if (decision === undefined) return undefined
+  if (decision.accept && decision.reason === 'low_confidence') return undefined
+  return decision
+}
+
 function fromWireDropped(value: unknown): Dropped[] {
   if (!Array.isArray(value)) return []
   const out: Dropped[] = []
@@ -174,9 +186,13 @@ function fromWireDropped(value: unknown): Dropped[] {
 // candidate made the engine reject the whole plan request (silently disabling the pass). Every numeric field is bounded here.
 const bounded = (value: unknown, low: number, high: number, fallback: number): number =>
   typeof value === 'number' && Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : fallback
-/** A confidence is a probability, or absent. */
+/**
+ * A confidence is a probability in 0..1, or absent. An out-of-range value is not clamped but treated as UNAVAILABLE (`null`): clamping
+ * would turn a nonsense score into a plausible one, and the host would then accept a write on the strength of a number the engine never
+ * meant. A result whose confidence is unavailable is only written when the engine's own decision accepts it.
+ */
 const confidenceOf = (value: unknown): number | null =>
-  typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : null
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null
 
 export function fromWireResult(result: Record<string, unknown>): CompressResult | undefined {
   if (typeof result.text !== 'string' || typeof result.fail_open !== 'boolean') return undefined
@@ -192,7 +208,7 @@ export function fromWireResult(result: Record<string, unknown>): CompressResult 
     contentType: typeof result.content_type === 'string' ? result.content_type : 'text',
     reasons: Array.isArray(result.reasons) ? result.reasons.filter((r): r is string => typeof r === 'string') : [],
     sanitized: result.sanitized === true,
-    ...(fromWireDecision(result.decision) ? { decision: fromWireDecision(result.decision)! } : {}),
+    ...(usableDecision(result.decision) ? { decision: usableDecision(result.decision)! } : {}),
     ...(typeof result.confidence_basis === 'string' ? { confidenceBasis: result.confidence_basis } : {}),
     ...(typeof result.stable_key === 'string' && result.stable_key !== '' ? { stableKey: result.stable_key } : {}),
     dropped: fromWireDropped(result.dropped),

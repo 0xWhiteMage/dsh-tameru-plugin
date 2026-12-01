@@ -62,7 +62,7 @@ export function callLabel(session: SessionLike, ref: number, callId: unknown): s
 const sourcesOf = (session: SessionLike, seq: number): number[] | undefined => (session.eventAt(seq) as unknown as { sourceEventSeqs?: number[] } | undefined)?.sourceEventSeqs
 
 /** The first result in a chain of replacements: the original output. A stock cut cites the node it cut, so the chain is followed back. */
-function rootOf(session: SessionLike, seq: number): number {
+export function rootOf(session: SessionLike, seq: number): number {
   let at = seq
   for (let hops = 0; hops < 8; hops++) {
     const first = sourcesOf(session, at)?.[0]

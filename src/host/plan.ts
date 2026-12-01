@@ -27,6 +27,7 @@ import {
   type SessionLike,
 } from './shorten.ts'
 import { codePointLength, measureContent, pruneContent, stockKeptChars, type StockPruneConfig } from './stub.ts'
+import { rootOf } from './originals.ts'
 import {
   KEPT_PREFIX,
   READ_TOOL,
@@ -76,6 +77,8 @@ const PLAN_K = 3
 const N_EFF_MAX = 200
 /** The wire's risk vocabulary; an answer outside it is carried as `high` (fail-safe, never a host decision). */
 const RISK_LEVELS = new Set(['low', 'medium', 'high'])
+/** The engine's own ceiling for a plan count (`protocol.MAX_PLAN_TOKENS`); a candidate above it rejects the whole request. */
+const MAX_PLAN_TOKENS = 1_000_000_000
 
 interface PlannedItem {
   seq: number
@@ -135,6 +138,9 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
   // every tool result is an item; stock's cut set is its own measure (text code points over the threshold), nothing protected
   const items: PlannedItem[] = []
   const cuts: PlannedItem[] = []
+  // The candidate lookup the query parts are built from, needed here so the early wire-size check sees the same request shape the later
+  // guard does. It is the same array the compress requests use.
+  const lookup = entries.map(({ seq, message }) => ({ seq, message }))
   for (const [index, entry] of entries.entries()) {
     if (entry.event.type !== 'tool/result') continue
     const { message } = entry
@@ -146,11 +152,19 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
     if (item.stockAction !== 'cut') continue
     // A result the engine cannot analyse plans to the header with its read-original reference, not a stub. Two limits apply: past 8M
     // code points the engine fails open `too_large`, and past the worker's 16 MiB line cap the request is never answered at all. The
-    // second is a BYTE limit, so a result of 4-byte characters under the 8M code-point ceiling can still exceed it.
+    // second is a BYTE limit measured on the FULL request — a result of 4-byte characters under the 8M code-point ceiling can still exceed
+    // it, and query parts alone can push a request over it when the text does not. Building the same shape the request will have here
+    // (instead of an empty query) is what makes the early choice match the later guard.
     const text = item.text ?? ''
-    const overCap = chars > TOO_LARGE_CHARS || overWireCap({ text, query: '', preset: ENGINE_PRESET, anchorErrors: ANCHOR_ERRORS, redactSecrets: REDACT_SECRETS })
+    const callId = item.message.toolCallId ?? item.message.source?.callId ?? ''
+    const wireProbe = { text, query: '', preset: ENGINE_PRESET, anchorErrors: ANCHOR_ERRORS, redactSecrets: REDACT_SECRETS, queryParts: queryPartsFor(lookup, index, callId) }
+    const overCap = chars > TOO_LARGE_CHARS || overWireCap(wireProbe)
+    // The header advertises a reference `tameru_read_original` will accept, which is the ROOT of the replacement chain (the original tool
+    // result), not this node. A restored result is its own event, so a header naming `entry.seq` would send the model to a reference the
+    // tool rejects while the original one still worked. `readOriginal`'s own resolver is used, so the two agree by construction.
+    const headerRef = rootOf(session, entry.seq)
     const stubContent = overCap
-      ? [{ type: 'text', text: tooLargeText(text, entry.seq) }]
+      ? [{ type: 'text', text: tooLargeText(text, headerRef) }]
       : pruneContent(blocks, config)
     if (stubContent === null) continue // chars > threshold makes a stub exist, but a missed one would leave the cut uncovered
     item.stubContent = stubContent
@@ -161,7 +175,6 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
 
   // candidates: an extract per cut item, longest first within the step's time budget; the rest stay `no_candidate` stubs
   const generation = session.surface.replaceGeneration
-  const lookup = entries.map(({ seq, message }) => ({ seq, message }))
   const callId = (item: PlannedItem): string => item.message.toolCallId ?? item.message.source?.callId ?? ''
   const started = Date.now()
   const remaining = () => Math.max(0, PASS_BUDGET_MS - (Date.now() - started))
@@ -226,7 +239,8 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
       // The pass budget is enforced inside the call too: the remaining milliseconds cap the in-flight deadline. A request the worker
       // cannot hold (over its 16 MiB line cap) is never answered — the ordinary pass detects that and writes the read-original header
       // instead of a miss; without the same check here, the plan wrote a stock stub with no `ref=`, so the model lost its only way back
-      // to the original. The cap is measured in BYTES: a result under the 8M code-point limit can still be over 16 MiB of UTF-8.
+      // to the original. The cap is measured in BYTES on the FULL request (query parts included): a result under the 8M code-point limit
+      // can still be over 16 MiB of UTF-8, and query parts alone can push a request over the cap when the text does not.
       if (overWireCap(request)) {
         item.ask = 'too_large'
         return
@@ -281,12 +295,14 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
           compressedChars: codePointLength(item.extract.newText),
           tokensSaved: Math.max(0, item.extract.beforeTokens - item.extract.afterTokens),
           // The engine validates every candidate and rejects the WHOLE request on one bad field (`bad_candidate`), which silently
-          // disabled the pass. These bounds are the ranges `protocol.py` accepts, applied here so a hostile reply cannot poison it.
+          // disabled the pass. These bounds are the ranges `protocol.py` accepts (`MAX_PLAN_TOKENS`, one billion), applied here so a
+          // hostile reply cannot poison it: a count above the engine's own ceiling was clamped only to JavaScript's safe integer and
+          // still rejected the plan.
           confidence: item.extract.confidence === null ? null : Math.min(1, Math.max(0, item.extract.confidence)),
           failOpen: item.extract.failOpen,
           risk: item.extract.risk,
           fingerprintsOk: true,
-          factLinesDropped: Math.max(0, Math.floor(item.extract.factLinesDropped)),
+          factLinesDropped: Math.min(MAX_PLAN_TOKENS, Math.max(0, Math.floor(item.extract.factLinesDropped))),
         }
   const request: PlanRequest = {
     event: 'trigger',
