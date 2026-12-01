@@ -30,29 +30,33 @@ test('pins and settings are written readable by their owner only, in a folder on
 })
 
 // On Windows there is no mode bit to set: the folder inherits its access list from the user's profile. The plugin replaces that list with
-// one that names this user (plus SYSTEM and Administrators, which the OS needs) and nothing else. An explicit grant for another account
-// survives `inheritance:r` alone, so the list is reset first — and the result is checked, not assumed.
-test('on Windows the state folder loses its inherited access list and any explicit foreign grant', { skip: posix && 'Windows ACL only' }, () => {
+// one that names this user (plus SYSTEM and Administrators, which the OS needs) and nothing else — by SID, so a localized Windows matches,
+// in ONE icacls invocation so the folder is never briefly re-exposed. The result is verified, and verification is memoised.
+test('on Windows the state folder loses its inherited access list and every explicit foreign grant, in one step', { skip: posix && 'Windows ACL only' }, () => {
   const root = mkdtempSync(join(tmpdir(), 'tameru-acl-'))
   try {
     const folder = join(root, 'tameru')
     mkdirSync(folder, { recursive: true })
-    // A grant for a well-known account that is not the user, planted explicitly on the folder.
+    // Two explicit grants for well-known accounts that are not the user, planted on the folder.
     execFileSync(icacls, [folder, '/grant', 'BUILTIN\\Users:(OI)(CI)R'], { encoding: 'utf8' })
+    execFileSync(icacls, [folder, '/grant', 'BUILTIN\\Guests:(OI)(CI)R'], { encoding: 'utf8' })
     const before = execFileSync(icacls, [folder], { encoding: 'utf8' })
     assert.match(before, /\(I\)/, 'the folder starts with an inherited access list')
     assert.match(before, /BUILTIN\\Users/i, 'and an explicit foreign grant')
-    // Reading through the plugin's own path calls securePrivateDir, which tightens the list once.
+    assert.match(before, /BUILTIN\\Guests/i, 'and a second one')
+    // Reading through the plugin's own path calls securePrivateDir, which tightens and verifies the list once.
     assert.deepEqual(readSaved(folder), {})
     const after = execFileSync(icacls, [folder], { encoding: 'utf8' })
     assert.doesNotMatch(after, /\(I\)/, 'no inherited entry remains')
-    assert.doesNotMatch(after, /BUILTIN\\Users/i, 'the explicit foreign grant is gone')
+    assert.doesNotMatch(after, /BUILTIN\\Users/i, 'the first foreign grant is gone')
+    assert.doesNotMatch(after, /BUILTIN\\Guests/i, 'the second foreign grant is gone')
     assert.match(after, new RegExp(process.env.USERNAME ?? 'User'), 'this user is named explicitly')
     assert.match(after, /SYSTEM/i, 'SYSTEM is kept, which the OS needs')
-    // A second access is cheap: the folder is not tightened again.
+    assert.match(after, /Administrators/i, 'Administrators is kept, which the OS needs')
+    // Verification is memoised: 20 further reads do not launch 20 more icacls processes (one costs ~35 ms).
     const started = Date.now()
-    assert.deepEqual(readSaved(folder), {})
-    assert.ok(Date.now() - started < 200, 'the ACL is applied once per folder, not on every read')
+    for (let i = 0; i < 20; i++) assert.deepEqual(readSaved(folder), {})
+    assert.ok(Date.now() - started < 500, 'the ACL is applied and verified once per folder, not on every read')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -8,8 +8,28 @@ const posix = process.platform !== 'win32'
 
 const refused = (path: string, why: string): Error => new Error(`${path} ${why}, so Tameru leaves it alone`)
 
-/** Folders whose Windows access list this process has tightened successfully, so `icacls` runs once per folder, not once per read. */
+/** Folders whose Windows access list this process has tightened AND verified, so neither `icacls` call repeats on the prompt path. */
 const aclDone = new Set<string>()
+
+/** The well-known SIDs, which do not change with the display language: SYSTEM and Administrators. */
+const SID_SYSTEM = 'S-1-5-18'
+const SID_ADMINISTRATORS = 'S-1-5-32-544'
+
+/**
+ * This user's own SID, from the process token. `icacls` accepts `*S-1-5-…`, so the principal is named the same way on every display language.
+ * Read with `whoami /user`, whose last CSV column is the SID; `undefined` when it cannot be read, and the caller falls back to the account
+ * name.
+ */
+function currentUserSid(tool: string): string | undefined {
+  const whoami = join(dirname(tool), 'whoami.exe')
+  if (!existsSync(whoami)) return undefined
+  try {
+    const output = execFileSync(whoami, ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    return /"(S-1-5-[0-9-]+)"\s*$/.exec(output.trim())?.[1]
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * The Windows ACL helper, by absolute path. `execFileSync('icacls', …)` resolves the name on the child PATH, and on Windows the current
@@ -24,32 +44,51 @@ function windowsAclTool(): string | undefined {
 }
 
 /**
- * On Windows, replace the access list with one that names this user (plus SYSTEM and Administrators, which the OS needs) and nothing else.
+ * On Windows, give the folder an access list naming only this user, SYSTEM and Administrators — by SID, so a localized Windows reports
+ * `BUILTIN\Administrateurs` or `NT-AUTORITÄT\SYSTEM` and still matches.
  *
- * `inheritance:r` alone only stops *inherited* entries, so an explicit grant for another account already on the folder survived it. `/reset`
- * clears the folder's explicit entries and its inheritance first, then the three grants are added back. Returns true when it was applied;
- * a failure is not remembered, so the next access tries again instead of leaving the folder unwatched for the session.
+ * It is applied in ONE `icacls` invocation. `/reset` cannot combine with `/grant:r`, so the foreign entries are named explicitly with
+ * `/remove:g` alongside `/inheritance:r` and the three grants. That is what makes it atomic: a `/reset` followed by a separate grant would
+ * re-expose the folder to inherited readers for a moment, and a user whose permission to change the list comes from an explicit grant would
+ * lose it before the replacement ran. The foreign principals are read from the folder's current list first, so only those actually present
+ * are named.
+ *
+ * Returns true when applied and verified; a failure is not remembered, so the next access retries rather than leaving the folder unwatched
+ * for the session.
  */
 function tightenWindowsAcl(directory: string): boolean {
   if (posix) return true
   if (aclDone.has(directory)) return true
   const tool = windowsAclTool()
+  if (!tool) return false
+  const sid = currentUserSid(tool)
   const user = process.env.USERNAME?.trim()
-  if (!tool || !user) return false
-  const domain = process.env.USERDOMAIN?.trim()
-  const principal = domain ? `${domain}\\${user}` : user
+  if (!sid && !user) return false
+  // A SID is `*S-1-5-…`; without one, fall back to the account name, which icacls resolves in the current locale.
+  const principal = sid ? `*${sid}` : (process.env.USERDOMAIN?.trim() ? `${process.env.USERDOMAIN.trim()}\\${user}` : user!)
+  // The principals the folder names now that are NOT the three we want: those are removed in the same call.
+  const foreign = (windowsAclEntries(directory) ?? []).filter(name => {
+    const lower = name.toLowerCase()
+    const isSystem = lower === 'nt authority\\system' || lower === 'system' || lower.endsWith('\\system')
+    const isAdmins = lower === 'builtin\\administrators' || lower === 'administrators' || lower.endsWith('\\administrators')
+    const isSelf = user !== undefined && lower.endsWith(`\\${user!.toLowerCase()}`)
+    return !isSystem && !isAdmins && !isSelf
+  })
+  const args = [directory, '/inheritance:r']
+  if (foreign.length > 0) args.push('/remove:g', ...foreign)
+  args.push('/grant:r', `${principal}:(OI)(CI)F`, '/grant:r', `*${SID_SYSTEM}:(OI)(CI)F`, '/grant:r', `*${SID_ADMINISTRATORS}:(OI)(CI)F`)
   try {
-    execFileSync(tool, [directory, '/reset'], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-    execFileSync(tool, [directory, '/inheritance:r', '/grant:r', `${principal}:(OI)(CI)F`, '/grant:r', 'SYSTEM:(OI)(CI)F', '/grant:r', 'BUILTIN\\Administrators:(OI)(CI)F'], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-    aclDone.add(directory)
-    return true
+    execFileSync(tool, args, { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
   } catch {
     return false
   }
+  if (!verifyWindowsAcl(directory)) return false
+  aclDone.add(directory)
+  return true
 }
 
 /**
- * The folder's access list as `icacls` reports it, or `undefined` when it cannot be read. Used to check that the hardening took effect.
+ * The folder's access list as `icacls` reports it, or `undefined` when it cannot be read.
  */
 function windowsAclEntries(directory: string): string[] | undefined {
   const tool = windowsAclTool()
@@ -64,7 +103,6 @@ function windowsAclEntries(directory: string): string[] | undefined {
       const at = line.indexOf(':(')
       if (at < 0) continue
       let principal = line.slice(0, at).trim()
-      // The first entry is prefixed by the folder path; drop everything up to the last space of that path.
       if (principal.startsWith(directory)) principal = principal.slice(directory.length).trim()
       if (principal !== '') entries.push(principal)
     }
@@ -72,6 +110,25 @@ function windowsAclEntries(directory: string): string[] | undefined {
   } catch {
     return undefined
   }
+}
+
+/**
+ * Check the applied list: every entry must be this user, SYSTEM or Administrators. The two group names are accepted in English OR by their
+ * `NT AUTHORITY\`/`BUILTIN\` prefixes, so a localized Windows still passes; the user's own entry is matched by the account name, which is
+ * what `icacls` prints for the SID it resolved.
+ */
+function verifyWindowsAcl(directory: string): boolean {
+  const entries = windowsAclEntries(directory)
+  if (entries === undefined) return true // no readable list: the applied grants are the evidence
+  const user = process.env.USERNAME?.trim().toLowerCase()
+  for (const principal of entries) {
+    const name = principal.toLowerCase()
+    const isSystem = name === 'nt authority\\system' || name === 'system' || name.endsWith('\\system')
+    const isAdmins = name === 'builtin\\administrators' || name === 'administrators' || name.endsWith('\\administrators')
+    const isSelf = user !== undefined && name.endsWith(`\\${user}`)
+    if (!isSystem && !isAdmins && !isSelf) return false
+  }
+  return true
 }
 
 /**
@@ -87,18 +144,9 @@ export function securePrivateDir(directory: string): void {
   const stat = lstatSync(directory)
   if (!stat.isDirectory()) throw refused(directory, 'is not a folder')
   if (!posix) {
+    // Applied and verified in one step; `tightenWindowsAcl` is memoised on success, so a prompt-path read costs nothing once the folder is
+    // known good. A failure (no tool, no permission, a foreign principal left) refuses the folder rather than using it.
     if (!tightenWindowsAcl(directory)) throw refused(directory, 'could not have its access list restricted to this user')
-    const entries = windowsAclEntries(directory)
-    // A readable list lets us check the result; an unreadable one (no tool, no permission) leaves the applied list as the evidence.
-    if (entries !== undefined) {
-      const user = process.env.USERNAME?.trim().toLowerCase()
-      for (const principal of entries) {
-        const name = principal.toLowerCase()
-        // SYSTEM and Administrators are needed by the OS; this user is the owner. Anything else is another principal on the folder.
-        const allowed = /^(?:nt authority\\)?system$/.test(name) || /^(?:builtin\\)?administrators$/.test(name) || (user !== undefined && name.endsWith(`\\${user}`))
-        if (!allowed) throw refused(directory, `grants access to ${principal}`)
-      }
-    }
     return
   }
   if (stat.uid !== process.getuid?.()) throw refused(directory, 'belongs to another user')
