@@ -53,12 +53,11 @@ const SECRET_SHAPES: RegExp[] = [
   /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]{20,}/,
   /https:\/\/(?:discord|discordapp)\.com\/api\/webhooks\/[0-9]{10,}\/[A-Za-z0-9_-]{20,}/,
   // A bare high-entropy token: 32+ hex characters, or a long base64 blob. Both are what a generic API key looks like when no vendor
-  // prefix identifies it. The base64 shape needs a WHOLE token — letters, digits, +/ and = only, ending the word — with mixed case and a
-  // digit, and it must not hold a `/` followed by a lowercase run: a file path such as `docs/images/real/compaction-card.png` or
-  // `src/components/ButtonGroupV2.tsx` otherwise looks like base64 (a `/` is in the alphabet), while a real base64 secret does not hold a
-  // path-shaped segment.
+  // prefix identifies it. The base64 shape needs mixed case and a digit. An unpadded blob must end its word; a padded blob may end before
+  // `/`, because padding proves the token is complete there. The path exclusion keeps ordinary source paths pinnable; an unpadded token
+  // glued to a path is deliberately ambiguous and left out rather than misusing ordinary capitalized paths.
   /\b[0-9a-f]{32,}\b/i,
-  /(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?!.*\/[a-z]{2,})[A-Za-z0-9+/]{24,}={0,2}(?![\w/+=])/,
+  /(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?![A-Za-z0-9+/]*(?:-[A-Za-z0-9]+)*\/[a-z]{2,})(?:[A-Za-z0-9+/]{24,}(?![\w/+=])|[A-Za-z0-9+/]{24,}={1,2}(?![\w+=]))/,
 ]
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
