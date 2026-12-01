@@ -151,14 +151,8 @@ export const DEFAULT_READ_CHARS = 8_000
 
 export type ReadResult = { ok: true; text: string; offset: number; end: number; total: number } | { ok: false; reason: string }
 
-/** A window of the original text of a result Tameru shortened. Only results Tameru touched can be read this way. */
-export function readOriginal(session: SessionLike, ref: number, offset = 0, limit = DEFAULT_READ_CHARS): ReadResult {
-  if (!Number.isInteger(ref) || ref < 0) return { ok: false, reason: 'the reference must be a whole number' }
-  const item = listItems(session).find(candidate => candidate.ref === ref)
-  if (!item) return { ok: false, reason: `no result shortened by Tameru has reference ${ref} in this chat` }
-  const text = textOnly(session.eventAt(ref)!.data.message!)!
-  // offsets and limits are code points, like every other character bound in the plugin. Measuring UTF-16
-  // units could split an astral character at a page boundary and export replacement characters instead of the original.
+/** A paging window measured in code points, never splitting a surrogate pair. Lone surrogates remain single broken units. */
+export function codePointWindow(text: string, offset = 0, limit = DEFAULT_READ_CHARS): { text: string; offset: number; end: number; total: number } {
   const wantedStart = Math.max(0, Number.isInteger(offset) ? offset : 0)
   const size = Math.max(1, Math.min(Number.isInteger(limit) ? limit : DEFAULT_READ_CHARS, MAX_READ_CHARS))
   let index = 0
@@ -168,14 +162,25 @@ export function readOriginal(session: SessionLike, ref: number, offset = 0, limi
   while (index < text.length) {
     if (codePoints === wantedStart && startIndex === undefined) startIndex = index
     if (codePoints === wantedStart + size && endIndex === undefined) endIndex = index
-    index += (text.charCodeAt(index) & 0xfc00) === 0xd800 && index + 1 < text.length ? 2 : 1
+    const lead = text.charCodeAt(index)
+    const trail = index + 1 < text.length ? text.charCodeAt(index + 1) : 0
+    index += (lead & 0xfc00) === 0xd800 && (trail & 0xfc00) === 0xdc00 ? 2 : 1
     codePoints++
   }
   const start = Math.min(wantedStart, codePoints)
   if (startIndex === undefined) startIndex = text.length
   if (endIndex === undefined) endIndex = text.length
   const end = Math.min(start + size, codePoints)
-  return { ok: true, text: text.slice(startIndex, endIndex), offset: start, end, total: codePoints }
+  return { text: text.slice(startIndex, endIndex), offset: start, end, total: codePoints }
+}
+
+/** A window of the original text of a result Tameru shortened. Only results Tameru touched can be read this way. */
+export function readOriginal(session: SessionLike, ref: number, offset = 0, limit = DEFAULT_READ_CHARS): ReadResult {
+  if (!Number.isInteger(ref) || ref < 0) return { ok: false, reason: 'the reference must be a whole number' }
+  const item = listItems(session).find(candidate => candidate.ref === ref)
+  if (!item) return { ok: false, reason: `no result shortened by Tameru has reference ${ref} in this chat` }
+  const text = textOnly(session.eventAt(ref)!.data.message!)!
+  return { ok: true, ...codePointWindow(text, offset, limit) }
 }
 
 export type WriteResult = { ok: true; replacementSeq: number } | { ok: false; reason: string }

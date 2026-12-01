@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { runCommand, drainPending } from '../src/host/commands.ts'
 import { EngineClient } from '../src/host/engine-client.ts'
 import { KEPT_PREFIX, READ_TOOL, RESTORED_PREFIX, SHORTENED_PREFIX, textOnly } from '../src/host/messages.ts'
-import { RESTORE_REPLIES, hold, listItems, readOriginal, turnOpen, unkeep } from '../src/host/originals.ts'
+import { RESTORE_REPLIES, codePointWindow, hold, listItems, readOriginal, turnOpen, unkeep } from '../src/host/originals.ts'
 import { nodeWorkerSpawn } from '../src/host/process.ts'
 import { DEFAULT_SHORTEN, findCandidates, readSurface, shortenPass, type ShortenOptions } from '../src/host/shorten.ts'
 import { onPreStep, chatStatsOf, type StepAgent, type StepDeps, type ChatStats } from '../src/host/step.ts'
@@ -17,9 +17,9 @@ const options: ShortenOptions = { ...DEFAULT_SHORTEN, protectRecent: 2 }
 const newClient = (): EngineClient => new EngineClient(nodeWorkerSpawn(python, script, root), { timeoutMs: 30_000 })
 
 /** A chat in which Tameru has shortened several old results, and the turn has ended (the agent is idle). */
-async function shortenedChat(firstOutput?: string) {
+async function shortenedChat() {
   const w = await world('Find why checkout fails.')
-  for (let i = 0; i < 8; i++) w.step({ name: 'bash', args: { command: `step ${i}` } }, i === 0 && firstOutput !== undefined ? firstOutput : bigOutput(`s${i}`))
+  for (let i = 0; i < 8; i++) w.step({ name: 'bash', args: { command: `step ${i}` } }, bigOutput(`s${i}`))
   w.pendingCall({ name: 'bash', args: { command: 'npm test' } }, bigOutput('pending'))
   const client = newClient()
   const outcome = await shortenPass({ session: w.session, meter: w.meter, client, header: undefined, activationTokens: 0, options })
@@ -53,23 +53,17 @@ test('a shortened result names its original, and the original can be read back e
   }
 })
 
-test('original reads do not split astral characters at page boundaries', { skip }, async () => {
-  const custom = 'a'.repeat(4999) + '😀' + bigOutput('emoji')
-  const { w, client, items } = await shortenedChat(custom)
-  try {
-    const item = items()[0]!
-    const original = fullText(w, item.ref)
-    const first = readOriginal(w.session, item.ref, 0, 5000)
-    assert.ok(first.ok)
-    assert.equal(first.text, 'a'.repeat(4999) + '😀')
-    assert.equal(first.end, 5000)
-    const second = readOriginal(w.session, item.ref, 5000, 20)
-    assert.ok(second.ok)
-    assert.doesNotMatch(second.text, /^[\uDC00-\uDFFF]/)
-    assert.equal(first.total, [...original].length)
-  } finally {
-    await client.dispose()
-  }
+test('code-point windows do not split pairs or skip characters after lone surrogates', () => {
+  const paired = codePointWindow('a'.repeat(4999) + '😀z', 0, 5000)
+  assert.equal(paired.text, 'a'.repeat(4999) + '😀')
+  assert.equal(paired.end, 5000)
+  assert.equal(paired.total, 5001)
+  const lone = 'a'.repeat(4998) + '\ud800x😀z'
+  const first = codePointWindow(lone, 0, 5000)
+  assert.equal(first.text, 'a'.repeat(4998) + '\ud800x')
+  assert.equal(first.end, 5000)
+  assert.equal(first.total, 5002)
+  assert.equal(codePointWindow(lone, 5000, 10).text, '😀z')
 })
 
 test('only results Tameru touched can be read: not other results, not other numbers', { skip }, async () => {
