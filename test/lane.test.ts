@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { findPython } from '../src/host/python.ts'
@@ -51,20 +51,36 @@ test('packageDir finds this package from source and from a built file', () => {
 
 test('python is found from the setting, then the Harness runtime, and never as a bare name on Windows', () => {
   const exists = (set: string[]) => (path: string) => set.includes(path)
-  const bundled = join('/dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'python', 'python.exe')
+  // The bundled path is resolved absolute, so the fixture must use the same resolved form.
+  const bundled = resolve(join('/dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'python', 'python.exe'))
   const env = { DSH_HOME: '/dsh' }
   assert.deepEqual(findPython({ configured: '/x/python', env, platform: 'win32', exists: exists(['/x/python']) }), { path: '/x/python', source: 'setting' })
   assert.equal(findPython({ configured: '/missing', env, platform: 'win32', exists: exists([bundled]) }), undefined, 'a wrong setting is not silently replaced')
   assert.deepEqual(findPython({ configured: 'python3', env, platform: 'linux', exists: exists([]) }), { path: 'python3', source: 'setting' }, 'a bare command is resolved on PATH')
+  // A bare name on Windows is resolved by the Harness on the child PATH, so a planted python.cmd earlier on PATH wins; a Windows setting
+  // must be a real filesystem path.
+  assert.equal(findPython({ configured: 'python', env, platform: 'win32', exists: exists(['python']) }), undefined, 'a bare name is not accepted on Windows')
+  assert.equal(findPython({ configured: 'python.exe', env, platform: 'win32', exists: () => true }), undefined, 'nor is a bare .exe name')
   assert.deepEqual(findPython({ env, platform: 'win32', exists: exists([bundled]) }), { path: bundled, source: 'harness-runtime' })
   assert.equal(findPython({ env, platform: 'win32', exists: exists([]) }), undefined)
   assert.deepEqual(findPython({ env, platform: 'linux', exists: exists([]) }), { path: 'python3', source: 'system' })
 })
 
+test('the bundled interpreter path is absolute even when DSH_HOME is relative', () => {
+  const exists = (set: string[]) => (path: string) => set.includes(path)
+  // A relative DSH_HOME made the interpreter choice depend on the process cwd; the path is resolved now.
+  const choice = findPython({ env: { DSH_HOME: 'evilhome' }, platform: 'linux', exists: () => true })
+  assert.ok(choice, 'the bundled interpreter is still found')
+  assert.ok(isAbsolute(choice!.path), `the path is absolute: ${choice!.path}`)
+  assert.ok(choice!.path.includes('evilhome'), 'it still honours the configured home')
+})
+
 test('DSH_HOME is honoured and ~/.dsh is the default', () => {
   const exists = () => true
   const a = findPython({ env: { DSH_HOME: '/custom' }, platform: 'linux', exists })
-  assert.ok(a?.path.startsWith('/custom') || a?.path.startsWith('\\custom'))
+  // The bundled path is resolved absolute, so a configured home appears inside an absolute path.
+  assert.ok(a?.path.includes('custom'), `the configured home is honoured: ${a?.path}`)
+  assert.ok(isAbsolute(a!.path), 'and the path is absolute')
   const b = findPython({ env: {}, platform: 'linux', exists, home: () => '/home/u' })
   assert.ok(b?.path.includes('.dsh'))
 })
