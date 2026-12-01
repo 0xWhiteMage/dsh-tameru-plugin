@@ -38,11 +38,12 @@ const SECRET_SHAPES: RegExp[] = [
   /\bssh-(?:rsa|dss|ed25519|ecdsa)\s+AAAA[A-Za-z0-9+/]{20,}/, // OpenSSH public key
   // A cloud/service credential written as an assignment, where the keyword can be joined to another word: `secretKey=`, `apiToken=`,
   // `ACCESS_TOKEN=`. The `\b` of the old shape failed inside such a word, so the keyword list names the joined forms explicitly AND is
-  // anchored to a whole identifier: `designToken=colors.brand.primary` is a UI setting, not a credential. The value must look like a
-  // credential, not like advice: an unquoted value is one word (no spaces) with a digit or a separator, or a single 8+ character word
-  // with no spaces at all — which keeps `password = hunter2hunter2`, `passphrase = correcthorsebattery` and `password = hunter22`
-  // refused, while "Generate a passphrase: preferably six random words" (spaces in the value) still passes.
-  /(?<![\w-])(?:password|passwd|passphrase|secret|secret[_-]?key|api[_-]?key|token|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|[.,;!?)])))/i,
+  // anchored to a whole identifier: `designToken=colors.brand.primary` is a UI setting, not a credential. The keyword list also covers a
+  // service prefix (`DB_PASSWORD`, `AWS_SECRET_KEY`). The value must look like a credential, not like advice: an unquoted value is one word
+  // (no spaces) with a digit or a separator, or a single 8+ character word that ENDS the line or is followed by a full stop and then the end —
+  // so `password = hunter22` and `passphrase = correcthorsebattery` are refused, while "Generate a passphrase: preferably, use six random
+  // words." (prose continues after the comma) passes.
+  /(?<![\w-])(?:(?:[a-z0-9]+[_-])?(?:password|passwd|passphrase|secret|token|secret[_-]?key)|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))/i,
   // An HTTP auth header: `Authorization: Bearer …`, `Authorization: Basic …`.
   /\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S{8,}/i,
   // A URL with a password in it: `postgres://user:pass@host/db`, `https://key:secret@…`.
@@ -52,10 +53,12 @@ const SECRET_SHAPES: RegExp[] = [
   /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]{20,}/,
   /https:\/\/(?:discord|discordapp)\.com\/api\/webhooks\/[0-9]{10,}\/[A-Za-z0-9_-]{20,}/,
   // A bare high-entropy token: 32+ hex characters, or a long base64 blob. Both are what a generic API key looks like when no vendor
-  // prefix identifies it. The base64 shape must be a WHOLE token — letters, digits, +/ and = only, ending the word — so a source path
-  // such as `src/components/ButtonGroupV2.tsx` is not taken for one (a `/` inside it used to let the match stop at the dot).
+  // prefix identifies it. The base64 shape needs a WHOLE token — letters, digits, +/ and = only, ending the word — with mixed case and a
+  // digit, and it must not hold a `/` followed by a lowercase run: a file path such as `docs/images/real/compaction-card.png` or
+  // `src/components/ButtonGroupV2.tsx` otherwise looks like base64 (a `/` is in the alphabet), while a real base64 secret does not hold a
+  // path-shaped segment.
   /\b[0-9a-f]{32,}\b/i,
-  /(?<![\w/+=])[A-Za-z0-9+/]{24,}={0,2}(?![\w/+=.])/,
+  /(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?!.*\/[a-z]{2,})[A-Za-z0-9+/]{24,}={0,2}(?![\w/+=])/,
 ]
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
@@ -193,14 +196,19 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
     const before = visible
     const result = apply(visible)
     if (!result.ok) return result
-    // Which stored entries survive: every hidden one, plus the visible ones the edit kept.
+    // Which stored entries survive: every hidden one, plus the visible ones the edit kept. The VISIBLE ones come first so that a new pin is
+    // never dropped by the cap — hidden records ride along after them, which is what makes a successful add always reach the prompt. Hidden
+    // records beyond the cap are the ones that fall off (they are already hidden from the model, so nothing visible is lost).
     const keptVisible = new Set(result.pins)
     const hidden = all.filter(pin => !visible.includes(clean(withoutHidden(pin))))
-    const kept = [...hidden, ...[...keptVisible].map(pin => originOf.get(before.indexOf(pin)) ?? pin)]
+    const kept = [...[...keptVisible].map(pin => originOf.get(before.indexOf(pin)) ?? pin), ...hidden]
+    // The result must describe what `list` will return, not what was proposed: the visible part is capped at MAX_PINS, so a caller never
+    // reports success for a pin the model will not see.
+    const visibleKept = kept.slice(0, MAX_PINS).filter(pin => !hidden.includes(pin))
     if (kept.length === 0) delete data.chats[chat]
-    else data.chats[chat] = { pins: kept.slice(0, MAX_PINS), updated: now() }
+    else data.chats[chat] = { pins: kept, updated: now() }
     const failure = write(data)
-    return failure ? { ok: false, reason: `Could not save the pins: ${failure}` } : result
+    return failure ? { ok: false, reason: `Could not save the pins: ${failure}` } : { ok: true, pins: visibleKept }
   }
   return {
     list: chat => valid(read().chats[chat]?.pins),
