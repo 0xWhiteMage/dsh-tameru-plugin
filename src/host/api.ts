@@ -1,5 +1,5 @@
 import { requestHold } from './commands.ts'
-import { MAX_READ_CHARS, listItems, readOriginal, turnOpen, type Item } from './originals.ts'
+import { MAX_READ_CHARS, codePointWindow, listItems, readOriginal, turnOpen, type Item } from './originals.ts'
 import { MAX_PINS, MAX_PIN_CHARS, type PinStore } from './pins.ts'
 import { normalizeSettings, resolveEffective, type Effective } from './settings.ts'
 import type { MeterLike, SessionLike } from './shorten.ts'
@@ -101,8 +101,7 @@ export async function handleApi(endpoint: string, payload: unknown, env: ApiEnv)
           const item = listItems(session).find(candidate => candidate.ref === ref)
           const text = item ? textOnly(session.eventAt(item.currentSeq)?.data.message ?? { role: '', content: [] }) : undefined
           if (!item || text === undefined) return fail('that result is not in the chat')
-          const start = Math.max(0, Math.min(offset, text.length))
-          return { ok: true, text: text.slice(start, start + VIEW_CHARS), offset: start, end: Math.min(text.length, start + VIEW_CHARS), total: text.length }
+          return { ok: true, ...codePointWindow(text, offset, VIEW_CHARS) }
         }
         const read = readOriginal(session, ref, offset, VIEW_CHARS)
         return read.ok ? { ok: true, text: read.text, offset: read.offset, end: read.end, total: read.total } : fail(read.reason)
