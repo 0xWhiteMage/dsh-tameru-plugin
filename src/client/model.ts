@@ -4,7 +4,7 @@ import { POLICIES, STRENGTHS, strengthFor, type Policy, type StrengthId, type St
 
 export type Json = Record<string, any>
 
-/** Unicode code points, the same unit the host's pin limits use. Iterative because pasted pin text can be large before it is truncated. */
+/** Unicode code points, the same unit the host's pin limits use. Keep semantically identical to `codePointLength` in `src/host/stub.ts`; iterative because pasted pin text can be large. */
 export const pinChars = (text: string): number => {
   let count = 0
   let index = 0
