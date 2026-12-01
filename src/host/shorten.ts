@@ -439,7 +439,7 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
     let fired = 0
     for (const candidate of candidates) {
       if (fired >= PRECOMPUTE_MAX) break
-      const key = itemKey(candidate.seq, candidate.text.length)
+      const key = itemKey(candidate.seq, codePointLength(candidate.text))
       if (codePointLength(candidate.text) > TOO_LARGE_CHARS || pass.extractCache.has(key) || pass.declined?.has(key)) continue
       const request: CompressRequest = v2
         ? { text: candidate.text, query: buildQuery(lookup, candidate.index, candidate.callId), preset: ENGINE_PRESET, anchorErrors: ANCHOR_ERRORS, redactSecrets: REDACT_SECRETS, queryParts: queryPartsFor(lookup, candidate.index, candidate.callId), policy: policyOf(options) }
@@ -465,7 +465,7 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
   for (const candidate of candidates) {
     if (late || calls >= options.maxPerPass || Date.now() > deadline || pass.signal?.aborted) break
     await (async () => {
-      const key = itemKey(candidate.seq, candidate.text.length)
+      const key = itemKey(candidate.seq, codePointLength(candidate.text))
       if (pass.declined?.has(key)) {
         answered++
         return

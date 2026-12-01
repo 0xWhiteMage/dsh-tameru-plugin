@@ -65,6 +65,19 @@ function pass(compress: (request: CompressRequest) => Promise<CompressResult | u
   return { ctx, events, result, nodes }
 }
 
+test('a precomputed extract keyed in code points is used for astral text', async () => {
+  let inlineCalls = 0
+  let backgroundCalls = 0
+  const { ctx } = pass(async () => { inlineCalls++; return undefined })
+  ctx.session.eventAt(2)!.data.message = tool(`😀${output}`)
+  ctx.bgClient = { compress: async () => { backgroundCalls++; return extract } } as PassContext['bgClient']
+  ctx.extractCache = new Map()
+  const outcome = await shortenPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  assert.equal(backgroundCalls, 1)
+  assert.equal(inlineCalls, 0, 'the inline worker is not asked again when the precompute key matches')
+})
+
 test('the precomputed extract cache is bounded to one background batch', () => {
   const cache = new Map<string, Promise<CompressResult | undefined>>()
   for (let i = 0; i < PRECOMPUTE_MAX + 3; i++) rememberExtract(cache, `item-${i}`, Promise.resolve(undefined))
