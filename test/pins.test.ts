@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -54,10 +54,16 @@ test('the credential screen covers the vendor, assignment and high-entropy shape
     'https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz',
     'a3f9c1d8e7b6a5f4c3d2e1b0a9f8e7d6', // bare 32-hex token
     'c2VjcmV0OiBodW50ZXIyaHVudGVyMg==', // bare base64 token
+    // A short unquoted password: the value shape must keep refusing 8-11 character assignments, not only 12+.
+    'password = hunter22',
+    'password = mypass12',
+    'token: abcdefg12',
   ]
   for (const secret of secrets) assert.ok(refusal(secret), secret)
-  // Ordinary instructions that must still be pinnable.
-  for (const fine of ['the token limit is 8000 per request', 'Generate a passphrase: preferably six random words', 'commit a3f9c1d8', 'use the staging database, db-eu-staging', 'family 👨‍👩‍👧 matters', 'Never delete the production database without asking', 'keep {{this}} literal']) assert.equal(refusal(fine), undefined, fine)
+  // Ordinary instructions that must still be pinnable — including the two shapes the widened screen used to refuse by accident:
+  // a versioned source path (the base64 rule matched across the `/` and stopped at the `.`) and a design token (`token` matched inside
+  // `designToken`).
+  for (const fine of ['the token limit is 8000 per request', 'Generate a passphrase: preferably six random words', 'commit a3f9c1d8', 'use the staging database, db-eu-staging', 'family 👨‍👩‍👧 matters', 'Never delete the production database without asking', 'keep {{this}} literal', 'Do not edit src/components/ButtonGroupV2.tsx', 'Do not edit src/components/ButtonGroupV2.tsx in the checkout flow', 'Use designToken=colors.brand.primary']) assert.equal(refusal(fine), undefined, fine)
 })
 
 test('pins in a file persist across instances, survive damage, and leave nothing else behind', () => {
@@ -76,6 +82,29 @@ test('pins in a file persist across instances, survive damage, and leave nothing
     assert.ok(filePins(join(folder, 'tameru')).add('chat-1', 'fresh start').ok, 'and can be written again')
     filePins(join(folder, 'tameru')).purge()
     assert.deepEqual(JSON.parse(readFileSync(join(folder, 'tameru', 'pins.json'), 'utf8')).chats, {})
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+// A pin saved before the screen was widened can hold a shape it now hides (a full commit hash, say). Filtering happens on the way OUT, so an
+// ordinary edit in that chat must not rewrite the chat from the filtered list and erase it — the visible list and the stored list are separate.
+test('a pin the screen now hides survives an ordinary edit in the same chat', () => {
+  const folder = dir()
+  try {
+    const file = join(folder, 'tameru', 'pins.json')
+    mkdirSync(join(folder, 'tameru'), { recursive: true })
+    const legacy = 'Use commit e5f73f3d1cbd97f0853d80040b8bf067be097c05 as the baseline'
+    writeFileSync(file, JSON.stringify({ version: 1, chats: { chat: { pins: [legacy], updated: 1 } } }))
+    const store = filePins(join(folder, 'tameru'))
+    assert.deepEqual(store.list('chat'), [], 'the hidden pin is not shown')
+    assert.ok(store.add('chat', 'Run tests before pushing').ok)
+    // The hidden pin is still on disk, and the new one is too.
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, [legacy, 'Run tests before pushing'])
+    assert.deepEqual(store.list('chat'), ['Run tests before pushing'], 'the hidden pin still stays out of the view')
+    // Removing the visible one leaves the hidden one on disk.
+    assert.ok(store.remove('chat', 1).ok)
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, [legacy])
   } finally {
     rmSync(folder, { recursive: true, force: true })
   }

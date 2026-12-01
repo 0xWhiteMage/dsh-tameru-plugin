@@ -37,11 +37,12 @@ const SECRET_SHAPES: RegExp[] = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/i, // PEM header, any label case
   /\bssh-(?:rsa|dss|ed25519|ecdsa)\s+AAAA[A-Za-z0-9+/]{20,}/, // OpenSSH public key
   // A cloud/service credential written as an assignment, where the keyword can be joined to another word: `secretKey=`, `apiToken=`,
-  // `ACCESS_TOKEN=`. The `\b` of the old shape failed inside such a word. The value must look like a credential, not like advice: an
-  // unquoted value needs a digit, a separator or a run of 12+ characters without spaces (`hunter2hunter2`, `correct-horse-battery`,
-  // `abcdefghijklmnop`), so "Generate a passphrase: preferably six random words" still passes, while a quoted value is taken as a
-  // credential once it is long enough.
-  /(?:password|passwd|passphrase|secret|secret[_-]?key|api[_-]?key|token|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{12,})/i,
+  // `ACCESS_TOKEN=`. The `\b` of the old shape failed inside such a word, so the keyword list names the joined forms explicitly AND is
+  // anchored to a whole identifier: `designToken=colors.brand.primary` is a UI setting, not a credential. The value must look like a
+  // credential, not like advice: an unquoted value is one word (no spaces) with a digit or a separator, or a single 8+ character word
+  // with no spaces at all — which keeps `password = hunter2hunter2`, `passphrase = correcthorsebattery` and `password = hunter22`
+  // refused, while "Generate a passphrase: preferably six random words" (spaces in the value) still passes.
+  /(?<![\w-])(?:password|passwd|passphrase|secret|secret[_-]?key|api[_-]?key|token|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|[.,;!?)])))/i,
   // An HTTP auth header: `Authorization: Bearer …`, `Authorization: Basic …`.
   /\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S{8,}/i,
   // A URL with a password in it: `postgres://user:pass@host/db`, `https://key:secret@…`.
@@ -51,10 +52,10 @@ const SECRET_SHAPES: RegExp[] = [
   /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]{20,}/,
   /https:\/\/(?:discord|discordapp)\.com\/api\/webhooks\/[0-9]{10,}\/[A-Za-z0-9_-]{20,}/,
   // A bare high-entropy token: 32+ hex characters, or a long base64 blob. Both are what a generic API key looks like when no vendor
-  // prefix identifies it. The base64 shape needs a mixed case and a digit or +/ so an ordinary long word or a hex digest alone still
-  // needs the hex shape; a 40-character hex git hash is a real false positive risk, so it is left to the caller's judgement.
+  // prefix identifies it. The base64 shape must be a WHOLE token — letters, digits, +/ and = only, ending the word — so a source path
+  // such as `src/components/ButtonGroupV2.tsx` is not taken for one (a `/` inside it used to let the match stop at the dot).
   /\b[0-9a-f]{32,}\b/i,
-  /\b(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])[A-Za-z0-9+/]{24,}={0,2}\b/,
+  /(?<![\w/+=])[A-Za-z0-9+/]{24,}={0,2}(?![\w/+=.])/,
 ]
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
@@ -166,18 +167,38 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
       return error instanceof Error ? error.message : String(error)
     }
   }
+  // The stored text of each chat, as written to disk: cleaning and filtering happen on the way OUT, never on the way back in, so a pin the
+  // current screen hides is not erased by an ordinary edit in that chat. `valid` produces the visible list (what the prompt and the panel
+  // show); `stored` is what the file holds.
+  const stored = (pins: unknown): string[] => (Array.isArray(pins) ? pins.filter((pin): pin is string => typeof pin === 'string').slice(0, MAX_PINS) : [])
   // A saved pin is cleaned the way a new one is: control characters fold to a SPACE first, and only then are the invisible ones stripped.
   // Doing it the other way round deleted a C1 line break before `clean` could replace it with a space, so `Do not<U+0085>run tests` came back
   // as `Do notrun tests` — words joined, and a pin that then matched a credential shape disappeared from the list.
   const cleaned = (pin: string): string => clean(withoutHidden(pin.replace(/[\u0080-\u009f]+/g, ' ')))
-  const valid = (pins: unknown): string[] => (Array.isArray(pins) ? pins.filter((pin): pin is string => typeof pin === 'string').map(pin => cleaned(pin)).filter(pin => refusal(pin) === undefined).slice(0, MAX_PINS) : [])
+  const valid = (pins: unknown): string[] => stored(pins).map(pin => cleaned(pin)).filter(pin => refusal(pin) === undefined)
+  // An edit names positions in the VISIBLE list; map each back to the stored entry it came from, so a removal removes the right record and an
+  // add keeps every hidden one.
   const change = (chat: string, apply: (pins: string[]) => PinResult): PinResult => {
     const data = load()
     if (!data) return { ok: false, reason: 'Could not save the pins: the saved ones could not be read, so they were left as they are.' }
-    const result = apply(valid(data.chats[chat]?.pins))
+    const all = stored(data.chats[chat]?.pins)
+    const visible = valid(data.chats[chat]?.pins)
+    // The stored entry behind each visible one, by index: a hidden entry keeps its place in `all` but not in `visible`.
+    const originOf = new Map<number, string>()
+    let cursor = 0
+    for (const shown of visible) {
+      while (cursor < all.length && clean(withoutHidden(all[cursor]!)) !== shown) cursor++
+      if (cursor < all.length) originOf.set(visible.indexOf(shown), all[cursor]!)
+    }
+    const before = visible
+    const result = apply(visible)
     if (!result.ok) return result
-    if (result.pins.length === 0) delete data.chats[chat]
-    else data.chats[chat] = { pins: result.pins, updated: now() }
+    // Which stored entries survive: every hidden one, plus the visible ones the edit kept.
+    const keptVisible = new Set(result.pins)
+    const hidden = all.filter(pin => !visible.includes(clean(withoutHidden(pin))))
+    const kept = [...hidden, ...[...keptVisible].map(pin => originOf.get(before.indexOf(pin)) ?? pin)]
+    if (kept.length === 0) delete data.chats[chat]
+    else data.chats[chat] = { pins: kept.slice(0, MAX_PINS), updated: now() }
     const failure = write(data)
     return failure ? { ok: false, reason: `Could not save the pins: ${failure}` } : result
   }
