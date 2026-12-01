@@ -43,7 +43,7 @@ const SECRET_SHAPES: RegExp[] = [
   // (no spaces) with a digit or a separator, or a single 8+ character word that ENDS the line or is followed by a full stop and then the end —
   // so `password = hunter22` and `passphrase = correcthorsebattery` are refused, while "Generate a passphrase: preferably, use six random
   // words." (prose continues after the comma) passes.
-  /(?<![\w-])(?:(?:[a-z0-9]+[_-])?(?:password|passwd|passphrase|secret|token|secret[_-]?key)|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))/i,
+  /(?<![\w-])(?:(?:[a-z0-9]+[_-])?(?:password|passwd|passphrase|secret|token|secret[_-]?key)|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?!\d+\s*-?\s*(?:character|char|chars)\b)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))/i,
   // An HTTP auth header: `Authorization: Bearer …`, `Authorization: Basic …`.
   /\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S{8,}/i,
   // A URL with a password in it: `postgres://user:pass@host/db`, `https://key:secret@…`.
