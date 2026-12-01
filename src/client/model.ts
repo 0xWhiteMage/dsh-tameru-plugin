@@ -4,6 +4,19 @@ import { POLICIES, STRENGTHS, strengthFor, type Policy, type StrengthId, type St
 
 export type Json = Record<string, any>
 
+/** Unicode code points, the same unit the host's pin limits use. Keep semantically identical to `codePointLength` in `src/host/stub.ts`; iterative because pasted pin text can be large. */
+export const pinChars = (text: string): number => {
+  let count = 0
+  let index = 0
+  while (index < text.length) {
+    const lead = text.charCodeAt(index)
+    const trail = index + 1 < text.length ? text.charCodeAt(index + 1) : 0
+    index += (lead & 0xfc00) === 0xd800 && (trail & 0xfc00) === 0xdc00 ? 2 : 1
+    count++
+  }
+  return count
+}
+
 /** `<1K` below a thousand characters, whole K up to 999,999, whole M above. Always short enough for a 40 px column. */
 export function compactChars(chars: number): string {
   if (!Number.isFinite(chars) || chars < 0) return '<1K'
