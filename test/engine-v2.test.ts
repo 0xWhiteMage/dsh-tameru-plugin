@@ -250,11 +250,12 @@ test('anchor_errors on a million characters stays inside the per-request deadlin
   const request = { ...v2, text, query_parts: { call: { name: 'bash', arguments: { command: 'make' } }, last_user: 'why does the build fail' } }
   const { replies, ms } = await run([j({ id: 1, ...request }), j({ id: 2, ...request, anchor_errors: false })])
   assert.equal(replies[0].ok, true)
-  // In production each request's deadline is 4000 ms + text.length/50 (~27 s here), so even two
-  // sequential calls at this ceiling keep a wide margin. The current engine's quote/comment-aware
-  // supersession lexer is more expensive on 14K-unique-symbol input than the previously vendored
-  // revision (~17.8 s for the pair locally). The two requests together have ~54 s of
-  // production allowance; keep the ceiling below that without depending on scheduler noise
-  // from the otherwise parallel test files.
+  // Baseline: ~17.8 s for the pair locally before this re-vendor; the current engine's
+  // quote/comment-aware supersession lexer is more expensive on 14K-unique-symbol input
+  // (~26.9 s measured on this head). The bound keeps a small headroom over the measured
+  // pair so a further regression fails loudly, without depending on scheduler noise from
+  // the otherwise parallel test files. Production still allows far more (each request's
+  // deadline is 4000 ms + text.length/50, ~27 s here), so this ceiling is a regression
+  // guard, not the production allowance.
   assert.ok(ms < 30_000, `both calls together took ${ms} ms`)
 })
