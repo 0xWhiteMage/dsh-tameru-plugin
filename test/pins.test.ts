@@ -56,6 +56,7 @@ test('the credential screen covers the vendor, assignment and high-entropy shape
     'c2VjcmV0OiBodW50ZXIyaHVudGVyMg==', // bare base64 token
     'token: c2VjcmV0OiBodW50ZXIyaHVudGVyMg==.', // bare base64 ending a sentence
     'Use c2VjcmV0OiBodW50ZXIyaHVudGVyMg==. Done', // base64 then a sentence end
+    'c2VjcmV0OiBodW50ZXIyaHVudGVyMg== then keep docs/images/real/compaction-card.png', // a trailing path must not hide the token
     // A short unquoted password: the value shape must keep refusing 8-11 character assignments, not only 12+.
     'password = hunter22',
     'password = mypass12',
