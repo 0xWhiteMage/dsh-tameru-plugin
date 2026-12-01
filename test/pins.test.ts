@@ -53,6 +53,7 @@ test('the credential screen covers the vendor, assignment and high-entropy shape
     'https://hooks.slack.com/services/T000/B000/abcdefghijklmnop',
     'https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz',
     'a3f9c1d8e7b6a5f4c3d2e1b0a9f8e7d6', // bare 32-hex token
+    'a3f9c1d8e7b6a5f4c3d2e1b0a9f8e7d6 then keep docs/images/real/compaction-card.png', // a trailing path must not hide it
     'c2VjcmV0OiBodW50ZXIyaHVudGVyMg==', // bare base64 token
     'token: c2VjcmV0OiBodW50ZXIyaHVudGVyMg==.', // bare base64 ending a sentence
     'Use c2VjcmV0OiBodW50ZXIyaHVudGVyMg==. Done', // base64 then a sentence end
