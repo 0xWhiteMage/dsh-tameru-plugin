@@ -30,6 +30,41 @@ export function pinPrefix(text: string, max: number): string {
   return index >= text.length ? text : text.slice(0, index)
 }
 
+const widthAt = (text: string, index: number): number => {
+  const lead = text.charCodeAt(index)
+  const trail = index + 1 < text.length ? text.charCodeAt(index + 1) : 0
+  return (lead & 0xfc00) === 0xd800 && (trail & 0xfc00) === 0xdc00 ? 2 : 1
+}
+
+const previousCodePointStart = (text: string, end: number): number =>
+  end >= 2 && (text.charCodeAt(end - 1) & 0xfc00) === 0xdc00 && (text.charCodeAt(end - 2) & 0xfc00) === 0xd800 ? end - 2 : end - 1
+
+/** Apply a pin edit within `max` code points. When inserted text does not fit, trim the insertion rather than silently erasing the draft's existing ending. */
+export function pinEdit(previous: string, next: string, max: number): string {
+  if (pinChars(next) <= max) return next
+  let prefixEnd = 0
+  let prefixCount = 0
+  while (prefixEnd < previous.length && prefixEnd < next.length) {
+    const width = widthAt(next, prefixEnd)
+    if (previous.slice(prefixEnd, prefixEnd + width) !== next.slice(prefixEnd, prefixEnd + width)) break
+    prefixEnd += width
+    prefixCount++
+  }
+  let previousSuffixStart = previous.length
+  let nextSuffixStart = next.length
+  let suffixCount = 0
+  while (previousSuffixStart > prefixEnd && nextSuffixStart > prefixEnd) {
+    const before = previousCodePointStart(previous, previousSuffixStart)
+    const after = previousCodePointStart(next, nextSuffixStart)
+    if (after < prefixEnd || previous.slice(before, previousSuffixStart) !== next.slice(after, nextSuffixStart)) break
+    previousSuffixStart = before
+    nextSuffixStart = after
+    suffixCount++
+  }
+  const room = Math.max(0, max - prefixCount - suffixCount)
+  return next.slice(0, prefixEnd) + pinPrefix(next.slice(prefixEnd, nextSuffixStart), room) + next.slice(nextSuffixStart)
+}
+
 /** `<1K` below a thousand characters, whole K up to 999,999, whole M above. Always short enough for a 40 px column. */
 export function compactChars(chars: number): string {
   if (!Number.isFinite(chars) || chars < 0) return '<1K'

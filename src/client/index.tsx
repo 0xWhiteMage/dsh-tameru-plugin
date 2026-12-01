@@ -3,7 +3,7 @@
 // move. The rules are docs/PLUGIN-UI.md in the engine repository, shared with the Hermes plugin. Every class is `tameru-*`.
 import { createPortal } from 'react-dom'
 import { Component, useCallback, useEffect, useRef, useState } from 'react'
-import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, readTab, sizeCells, statusOf, strengthOf, strengthPatch, writeTab, type Json, type StrengthId, type TabId, pinChars, pinPrefix } from './model.ts'
+import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, readTab, sizeCells, statusOf, strengthOf, strengthPatch, writeTab, type Json, type StrengthId, type TabId, pinChars, pinEdit } from './model.ts'
 import { copy, type Copy } from './text.ts'
 import { Drawn, Fragment, Icon, Ring, Tip, focusables, h, useAnchor, useDismiss } from './ui.ts'
 
@@ -230,7 +230,7 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
     removed !== null ? h('div', { className: 'tameru-undo', role: 'status' }, t.removed, h('button', { type: 'button', onClick: () => { const value = removed; setRemoved(null); void add(value) } }, t.undo)) : null,
     full ? h('div', { className: 'tameru-line' }, t.pinsLimit(pins.length, limit!))
       : h('div', { className: 'tameru-add' },
-          h('input', { id: 'tameru-pin-input', type: 'text', value: text, placeholder: t.pinPlaceholder, 'aria-label': t.pinPlaceholder, onChange: (e: any) => setText(max === undefined ? e.target.value : pinPrefix(e.target.value, max)),
+          h('input', { id: 'tameru-pin-input', type: 'text', value: text, placeholder: t.pinPlaceholder, 'aria-label': t.pinPlaceholder, onChange: (e: any) => setText(max === undefined ? e.target.value : pinEdit(text, e.target.value, max)),
             onKeyDown: (e: any) => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) { e.preventDefault(); void submit() } } }),
           max !== undefined && pinChars(text) >= max * 0.8 ? h('span', { className: 'tameru-count' }, `${pinChars(text)}/${max}`) : null,
           h(IconButton, { icon: 'plus', label: t.pinPlaceholder, disabled: busy || !text.trim(), onClick: () => void submit() })),
