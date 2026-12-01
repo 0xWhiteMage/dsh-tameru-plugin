@@ -7,7 +7,7 @@ import { planPass } from './plan.ts'
 import { STOCK_PRUNE_DEFAULTS } from './stub.ts'
 import { resolveEffective } from './settings.ts'
 import { BETA_DEFAULT, INCUMBENT, type Channel, type Policy, type PriceProfile } from '../shared/settings-table.ts'
-import { STOCK_PRUNE_CUT_CHARS, STOCK_PRUNE_THRESHOLD_CHARS, compactionIsManagedElsewhere, policyFor, stockThreshold, type BackendLike } from './stock.ts'
+import { STOCK_PRUNE_CUT_CHARS, STOCK_PRUNE_THRESHOLD_CHARS, compactionIsManagedElsewhere, policyFor, stockPruningEnabled, stockThreshold, type BackendLike } from './stock.ts'
 
 export interface TameruSettings extends Partial<ShortenOptions> {
   /** Shorten tool results at step boundaries. Default true. */
@@ -209,7 +209,16 @@ export async function onPreStep(deps: StepDeps, agent: StepAgent, signal?: Abort
       bgClient: deps.bgClient,
       extractCache: stats.extractCache,
       ready: stats.ready,
-      ...(effective.policy !== 'every-step' ? { trigger: { ...(deps.stockPruner ?? { thresholdChars: STOCK_PRUNE_THRESHOLD_CHARS, cutChars: STOCK_PRUNE_CUT_CHARS }), ...(effective.policy === 'hybrid' ? { hybrid: true } : {}) } } : {}),
+      ...(effective.policy !== 'every-step' ? {
+        trigger: {
+          ...(deps.stockPruner ?? { thresholdChars: STOCK_PRUNE_THRESHOLD_CHARS, cutChars: STOCK_PRUNE_CUT_CHARS }),
+          ...(effective.policy === 'hybrid' ? { hybrid: true } : {}),
+          // The threshold still schedules the pass, but with automatic compaction off no stock cut follows, so the stock-size veto and the
+          // all-or-nothing guard must not apply — otherwise a token-saving extract above the stock size is declined for a cut that never
+          // happens and the model keeps the full output.
+          stockAutomatic: stockPruningEnabled(deps.backendFor(agent)),
+        },
+      } : {}),
       ...(deps.observe ? { observe: deps.observe } : {}),
       ...(signal ? { signal } : {}),
         })

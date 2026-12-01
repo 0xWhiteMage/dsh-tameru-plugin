@@ -57,9 +57,16 @@ function describe(item: Item, queued: Set<number>): Record<string, unknown> {
  * Why a request to the panel's route is refused before it is read, if it is. The panel always sends JSON from its own page, and a pin
  * lands in the system prompt, so a request another site could make without a preflight (a form or a `text/plain` fetch, which still
  * carries the browser's credentials) or one the browser marks as cross-site is turned away.
+ *
+ * A request with NO `sec-fetch-site` header is refused too: a browser always sends it (Chrome 76+, Firefox 90+, Safari 16.4+), so a
+ * missing one means a non-browser client or a browser that predates the header — exactly the case where a cross-site form POST would
+ * arrive without a preflight. `none` is a typed URL (the panel's own address bar), which is the user's own act and is allowed.
  */
 export function refuseRequest(headers: { get(name: string): string | null }): { status: number; error: string } | undefined {
-  if (headers.get('sec-fetch-site') === 'cross-site') return { status: 403, error: 'cross-site request' }
+  const site = headers.get('sec-fetch-site')
+  if (site === null) return { status: 403, error: 'a same-origin browser request is needed' }
+  if (site === 'cross-site') return { status: 403, error: 'cross-site request' }
+  if (site !== 'same-origin' && site !== 'none' && site !== 'same-site') return { status: 403, error: 'unexpected request origin' }
   const type = (headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase()
   if (type !== 'application/json') return { status: 415, error: 'JSON is needed' }
   return undefined
@@ -147,6 +154,9 @@ async function stateEndpoint(session: SessionLike, env: ApiEnv): Promise<ApiResu
 }
 
 function settingsEndpoint(body: Record<string, unknown>, env: ApiEnv): ApiResult {
+  // A `patch` that is present but not an object is a malformed request, not "no patch": an array used to return `ok: true` and change
+  // nothing, which reads to a caller as a successful save.
+  if (body.patch !== undefined && !isObject(body.patch)) return fail('the settings patch must be an object')
   const patch = isObject(body.patch) ? body.patch : undefined
   if (patch) {
     const next: Record<string, unknown> = { ...(env.saved as Record<string, unknown>) }

@@ -10,7 +10,9 @@ import { bigOutput, load, nativeToolsPackage, skip, world } from './helpers/harn
 
 type Json = Record<string, any>
 
-const JSON_TYPE = { 'content-type': 'application/json' }
+// What the panel's own page sends: a JSON body and the browser's own `sec-fetch-site: same-origin`. The route refuses a request with no
+// `sec-fetch-site` (a non-browser client, or a pre-header browser — the case a cross-site form POST would arrive in).
+const JSON_TYPE = { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' }
 
 // resolved once, before any test points DSH_HOME at a temporary folder (the bundled Python lives under the real one)
 const PYTHON = findPython()?.path ?? 'python'
@@ -215,14 +217,17 @@ test('only what the user changed in the panel is saved: the profile\'s values ar
   }
 })
 
-test('the route turns away requests another site could make: no JSON content type, or marked cross-site', { skip }, async () => {
+test('the route turns away requests another site could make: no origin header, no JSON content type, or marked cross-site', { skip }, async () => {
   const p = await panel()
   try {
     const post = (headers: Record<string, string>, payload: Json = { endpoint: 'pin', payload: { sessionId: p.sessionId, text: 'forged' } }) =>
       p.route.fetch(new Request('http://x/api/tameru', { method: 'POST', headers, body: JSON.stringify(payload) }))
-    assert.equal((await post({})).status, 415, 'a bare string body is text/plain')
-    assert.equal((await post({ 'content-type': 'text/plain' })).status, 415)
-    assert.equal((await post({ 'content-type': 'application/x-www-form-urlencoded' })).status, 415)
+    // No `sec-fetch-site` at all: a non-browser client, or a pre-header browser — refused before the body is even read.
+    assert.equal((await post({})).status, 403, 'a request with no origin header is refused')
+    assert.equal((await post({ 'content-type': 'application/json' })).status, 403, 'JSON alone is not enough without the header')
+    // With the header, the content type decides.
+    assert.equal((await post({ 'content-type': 'text/plain', 'sec-fetch-site': 'same-origin' })).status, 415)
+    assert.equal((await post({ 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' })).status, 415)
     assert.equal((await post({ 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' })).status, 403)
     assert.equal((await post({ 'content-type': 'application/json; charset=utf-8', 'sec-fetch-site': 'same-origin' })).status, 200)
     assert.deepEqual((await p.call('state')).pins, ['forged'], 'only the same-origin JSON request pinned')
@@ -231,12 +236,36 @@ test('the route turns away requests another site could make: no JSON content typ
   }
 })
 
-test('refuseRequest accepts only JSON and never a cross-site request', () => {
+test('refuseRequest accepts only a same-origin JSON request, and refuses a missing origin header', () => {
   const headers = (entries: Record<string, string>) => new Headers(entries)
-  assert.equal(refuseRequest(headers({ 'content-type': 'application/json' })), undefined)
-  assert.equal(refuseRequest(headers({ 'content-type': 'Application/JSON ; charset=UTF-8' })), undefined)
-  assert.equal(refuseRequest(headers({}))?.status, 415)
-  assert.equal(refuseRequest(headers({ 'content-type': 'text/plain;charset=UTF-8' }))?.status, 415)
+  // A browser always sends `sec-fetch-site`; a missing one means a non-browser client or a pre-header browser — the case where a
+  // cross-site form POST would arrive without a preflight. So it is refused, not assumed same-origin.
+  assert.equal(refuseRequest(headers({ 'content-type': 'application/json' }))?.status, 403)
+  assert.equal(refuseRequest(headers({ 'content-type': 'Application/JSON ; charset=UTF-8', 'sec-fetch-site': 'same-origin' })), undefined)
+  assert.equal(refuseRequest(headers({ 'sec-fetch-site': 'same-origin' }))?.status, 415)
+  assert.equal(refuseRequest(headers({ 'content-type': 'text/plain;charset=UTF-8', 'sec-fetch-site': 'same-origin' }))?.status, 415)
   assert.equal(refuseRequest(headers({ 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }))?.status, 403)
   assert.equal(refuseRequest(headers({ 'content-type': 'application/json', 'sec-fetch-site': 'same-site' })), undefined)
+  assert.equal(refuseRequest(headers({ 'content-type': 'application/json', 'sec-fetch-site': 'none' })), undefined)
+  assert.equal(refuseRequest(headers({ 'content-type': 'application/json', 'sec-fetch-site': 'weird' }))?.status, 403)
+})
+
+test('a settings patch that is present but not an object is refused, not silently ignored', async () => {
+  // An array used to return `ok: true` and change nothing, which reads to a caller as a successful save.
+  const p = await panel()
+  try {
+    for (const patch of [[1, 2, 3], 'nope', 5, true]) {
+      const r = await p.call('settings', { patch } as Json)
+      assert.equal(r.ok, false, JSON.stringify(patch))
+      assert.match(r.error ?? '', /must be an object/)
+    }
+    // A null patch means "back to the profile default" for a single key; as the whole patch it is malformed.
+    assert.equal((await p.call('settings', { patch: null } as Json)).ok, false)
+    // An absent patch and a real object patch still work.
+    assert.equal((await p.call('settings')).ok, true)
+    assert.equal((await p.call('settings', { patch: { activation: 0.5 } })).ok, true)
+    assert.equal((await p.call('settings')).settings.values.activation, 0.5)
+  } finally {
+    await p.close()
+  }
 })
