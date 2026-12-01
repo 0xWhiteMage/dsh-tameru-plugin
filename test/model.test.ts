@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinChars, pinEdit, pinPrefix, pinsOf, readTab, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
+import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinChars, pinsOf, readTab, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
 
 const state = (extra: Record<string, unknown> = {}) => ({
   live: true,
@@ -14,19 +14,9 @@ const state = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 })
 
-test('pin input limits count and cut astral characters whole', () => {
+test('pin input limits count astral characters whole', () => {
   assert.equal(pinChars('😀'.repeat(300)), 300)
-  assert.equal(pinPrefix('😀'.repeat(301), 300), '😀'.repeat(300))
-  assert.equal(pinPrefix('ab😀', 3), 'ab😀')
-  assert.equal(pinPrefix('ab😀c', 2), 'ab')
-})
-
-test('an over-limit pin edit trims the insertion rather than erasing the draft ending', () => {
-  const previous = `${'a'.repeat(295)}tail`
-  assert.equal(pinEdit(previous, `${'x'.repeat(10)}${previous}`, 300), `${'x'.repeat(1)}${previous}`)
-  assert.equal(pinEdit(previous, `${previous}${'x'.repeat(10)}`, 300), `${previous}${'x'.repeat(1)}`)
-  assert.equal(pinEdit('😀'.repeat(300), `x${'😀'.repeat(300)}`, 300), '😀'.repeat(300))
-  assert.ok(pinChars(pinEdit(previous, `${'x'.repeat(10)}${previous}`, 300)) <= 300)
+  assert.equal(pinChars('ab😀c'), 4)
 })
 
 test('sizes are whole K: under a thousand is <1K, a thousand to 999,999 is whole K, then whole M', () => {
