@@ -159,6 +159,23 @@ test('an ordinary edit preserves duplicate visible records already in the file',
   }
 })
 
+test('a full visible list does not push inactive stored pins out of the next edit', () => {
+  const folder = dir()
+  try {
+    const file = join(folder, 'tameru', 'pins.json')
+    mkdirSync(join(folder, 'tameru'), { recursive: true })
+    const hidden = 'Use commit e5f73f3d1cbd97f0853d80040b8bf067be097c05 as the baseline'
+    writeFileSync(file, JSON.stringify({ version: 1, chats: { chat: { pins: ['alpha', 'alpha', 'beta', 'gamma', hidden], updated: 1 } } }))
+    const store = filePins(join(folder, 'tameru'))
+    assert.ok(store.add('chat', 'delta').ok)
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, ['alpha', 'alpha', 'beta', 'gamma', 'delta', hidden])
+    assert.ok(store.remove('chat', 5).ok)
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, ['alpha', 'alpha', 'beta', 'gamma', hidden])
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
 test('a folder that cannot be written gives an error message, not an exception', () => {
   const folder = dir()
   try {

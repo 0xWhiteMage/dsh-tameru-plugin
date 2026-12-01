@@ -184,12 +184,14 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
   // The stored text of each chat, as written to disk: cleaning and filtering happen on the way OUT, never on the way back in, so a pin the
   // current screen hides is not erased by an ordinary edit in that chat. `valid` produces the visible list (what the prompt and the panel
   // show); `stored` is what the file holds.
-  const stored = (pins: unknown): string[] => (Array.isArray(pins) ? pins.filter((pin): pin is string => typeof pin === 'string').slice(0, MAX_PINS) : [])
+  // Keep every stored record, including inactive overflow and hidden legacy rows. The visible cap is applied after validation;
+  // truncating here would make a full visible list push those inactive rows out of the next edit and erase them.
+  const stored = (pins: unknown): string[] => (Array.isArray(pins) ? pins.filter((pin): pin is string => typeof pin === 'string') : [])
   // A saved pin is cleaned the way a new one is: control characters fold to a SPACE first, and only then are the invisible ones stripped.
   // Doing it the other way round deleted a C1 line break before `clean` could replace it with a space, so `Do not<U+0085>run tests` came back
   // as `Do notrun tests` — words joined, and a pin that then matched a credential shape disappeared from the list.
   const cleaned = (pin: string): string => clean(withoutHidden(pin.replace(/[\u0080-\u009f]+/g, ' ')))
-  const valid = (pins: unknown): string[] => stored(pins).map(pin => cleaned(pin)).filter(pin => refusal(pin) === undefined)
+  const valid = (pins: unknown): string[] => stored(pins).map(pin => cleaned(pin)).filter(pin => refusal(pin) === undefined).slice(0, MAX_PINS)
   // An edit names positions in the VISIBLE list; map each back to the stored entry it came from, so a removal removes the right record and an
   // add keeps every hidden one.
   const change = (chat: string, apply: (pins: string[]) => PinResult): PinResult => {
