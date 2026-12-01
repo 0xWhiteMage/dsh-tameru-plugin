@@ -157,10 +157,25 @@ export function readOriginal(session: SessionLike, ref: number, offset = 0, limi
   const item = listItems(session).find(candidate => candidate.ref === ref)
   if (!item) return { ok: false, reason: `no result shortened by Tameru has reference ${ref} in this chat` }
   const text = textOnly(session.eventAt(ref)!.data.message!)!
-  const start = Math.max(0, Math.min(Number.isInteger(offset) ? offset : 0, text.length))
+  // offsets and limits are code points, like every other character bound in the plugin. Measuring UTF-16
+  // units could split an astral character at a page boundary and export replacement characters instead of the original.
+  const wantedStart = Math.max(0, Number.isInteger(offset) ? offset : 0)
   const size = Math.max(1, Math.min(Number.isInteger(limit) ? limit : DEFAULT_READ_CHARS, MAX_READ_CHARS))
-  const end = Math.min(text.length, start + size)
-  return { ok: true, text: text.slice(start, end), offset: start, end, total: text.length }
+  let index = 0
+  let codePoints = 0
+  let startIndex: number | undefined
+  let endIndex: number | undefined
+  while (index < text.length) {
+    if (codePoints === wantedStart && startIndex === undefined) startIndex = index
+    if (codePoints === wantedStart + size && endIndex === undefined) endIndex = index
+    index += (text.charCodeAt(index) & 0xfc00) === 0xd800 && index + 1 < text.length ? 2 : 1
+    codePoints++
+  }
+  const start = Math.min(wantedStart, codePoints)
+  if (startIndex === undefined) startIndex = text.length
+  if (endIndex === undefined) endIndex = text.length
+  const end = Math.min(start + size, codePoints)
+  return { ok: true, text: text.slice(startIndex, endIndex), offset: start, end, total: codePoints }
 }
 
 export type WriteResult = { ok: true; replacementSeq: number } | { ok: false; reason: string }

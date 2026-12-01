@@ -17,9 +17,9 @@ const options: ShortenOptions = { ...DEFAULT_SHORTEN, protectRecent: 2 }
 const newClient = (): EngineClient => new EngineClient(nodeWorkerSpawn(python, script, root), { timeoutMs: 30_000 })
 
 /** A chat in which Tameru has shortened several old results, and the turn has ended (the agent is idle). */
-async function shortenedChat() {
+async function shortenedChat(firstOutput?: string) {
   const w = await world('Find why checkout fails.')
-  for (let i = 0; i < 8; i++) w.step({ name: 'bash', args: { command: `step ${i}` } }, bigOutput(`s${i}`))
+  for (let i = 0; i < 8; i++) w.step({ name: 'bash', args: { command: `step ${i}` } }, i === 0 && firstOutput !== undefined ? firstOutput : bigOutput(`s${i}`))
   w.pendingCall({ name: 'bash', args: { command: 'npm test' } }, bigOutput('pending'))
   const client = newClient()
   const outcome = await shortenPass({ session: w.session, meter: w.meter, client, header: undefined, activationTokens: 0, options })
@@ -48,6 +48,25 @@ test('a shortened result names its original, and the original can be read back e
     assert.ok(rest.ok && rest.text === original.slice(5000, 5000 + 20_000), 'a window is capped at 20,000 characters')
     const past = readOriginal(w.session, item.ref, 10 ** 9)
     assert.ok(past.ok && past.text === '' && past.end === original.length)
+  } finally {
+    await client.dispose()
+  }
+})
+
+test('original reads do not split astral characters at page boundaries', { skip }, async () => {
+  const custom = 'a'.repeat(4999) + '😀' + bigOutput('emoji')
+  const { w, client, items } = await shortenedChat(custom)
+  try {
+    const item = items()[0]!
+    const original = fullText(w, item.ref)
+    const first = readOriginal(w.session, item.ref, 0, 5000)
+    assert.ok(first.ok)
+    assert.equal(first.text, 'a'.repeat(4999) + '😀')
+    assert.equal(first.end, 5000)
+    const second = readOriginal(w.session, item.ref, 5000, 20)
+    assert.ok(second.ok)
+    assert.doesNotMatch(second.text, /^[\uDC00-\uDFFF]/)
+    assert.equal(first.total, [...original].length)
   } finally {
     await client.dispose()
   }
