@@ -4,11 +4,12 @@ import { test } from 'node:test'
 import { runCommand, drainPending } from '../src/host/commands.ts'
 import { EngineClient } from '../src/host/engine-client.ts'
 import { KEPT_PREFIX, READ_TOOL, RESTORED_PREFIX, SHORTENED_PREFIX, textOnly } from '../src/host/messages.ts'
-import { RESTORE_REPLIES, hold, listItems, readOriginal, turnOpen, unkeep } from '../src/host/originals.ts'
+import { RESTORE_REPLIES, codePointWindow, hold, listItems, readOriginal, turnOpen, unkeep } from '../src/host/originals.ts'
 import { nodeWorkerSpawn } from '../src/host/process.ts'
 import { DEFAULT_SHORTEN, findCandidates, readSurface, shortenPass, type ShortenOptions } from '../src/host/shorten.ts'
 import { onPreStep, chatStatsOf, type StepAgent, type StepDeps, type ChatStats } from '../src/host/step.ts'
 import { readOriginalTool } from '../src/host/tool.ts'
+import { grepOriginal } from '../src/host/grep.ts'
 import { bigOutput, root, skip, world } from './helpers/harness.ts'
 
 const python = process.env.TAMERU_TEST_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3')
@@ -51,6 +52,49 @@ test('a shortened result names its original, and the original can be read back e
   } finally {
     await client.dispose()
   }
+})
+
+test('code-point windows do not split pairs or skip characters after lone surrogates', () => {
+  const paired = codePointWindow('a'.repeat(4999) + '😀z', 0, 5000)
+  assert.equal(paired.text, 'a'.repeat(4999) + '😀')
+  assert.equal(paired.end, 5000)
+  assert.equal(paired.total, 5001)
+  const lone = 'a'.repeat(4998) + '\ud800x😀z'
+  const first = codePointWindow(lone, 0, 5000)
+  assert.equal(first.text, 'a'.repeat(4998) + '\ud800x')
+  assert.equal(first.end, 5000)
+  assert.equal(first.total, 5002)
+  assert.equal(codePointWindow(lone, 5000, 10).text, '😀z')
+})
+
+test('grep and list astral boundaries count whole code points without the Harness', () => {
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message('needle ' + 'a'.repeat(292) + '😀' + 'x'.repeat(20)) } },
+    { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
+  ]
+  const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  const grep = grepOriginal(session, 0, 'needle')
+  assert.ok(grep.ok)
+  if (grep.ok) assert.match(grep.text, /😀…/)
+
+  events[0] = { seq: 0, type: 'tool/result', data: { message: message('a'.repeat(2999) + '😀') } }
+  const item = listItems(session)[0]!
+  assert.equal(item.originalChars, 3000)
+})
+
+test('listed original and shown sizes count astral characters whole', () => {
+  const originalText = '😀'.repeat(20)
+  const shownText = `${SHORTENED_PREFIX}20 to 5 characters]\n` + '🔥'.repeat(5)
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message(originalText) } },
+    { seq: 1, type: 'tool/result', data: { message: message(shownText) }, sourceEventSeqs: [0] },
+  ]
+  const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  const item = listItems(session)[0]!
+  assert.equal(item.originalChars, 20)
+  assert.equal(item.shownChars, [...shownText].length)
 })
 
 test('only results Tameru touched can be read: not other results, not other numbers', { skip }, async () => {

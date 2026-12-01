@@ -1,5 +1,6 @@
 import { KEPT_PREFIX, RESTORED_PREFIX, SHORTENED_PREFIX, STOCK_PRUNE_MARKER, contentBlocks, textOnly, touchedByTameru } from './messages.ts'
 import { appendPricedReplacement, type MeterLike, type SessionLike } from './shorten.ts'
+import { codePointLength } from './stub.ts'
 import { safeLine } from './trail.ts'
 
 /**
@@ -136,8 +137,8 @@ export function listItems(session: SessionLike): Item[] {
       state,
       toolName: safeLine(typeof message.source?.name === 'string' ? message.source.name : '', 60),
       label: callLabel(session, ref, original?.data.message?.toolCallId ?? original?.data.message?.source?.callId),
-      originalChars: originalText.length,
-      shownChars: text.length,
+      originalChars: codePointLength(originalText),
+      shownChars: codePointLength(text),
       onSurface: surface.has(seq),
       cutByHarness: isStockCut(session, seq),
       ...(sourcesOf(session, tameruNodeOf(session, seq))?.[1] !== undefined ? { previousSeq: sourcesOf(session, tameruNodeOf(session, seq))![1]! } : {}),
@@ -151,16 +152,51 @@ export const DEFAULT_READ_CHARS = 8_000
 
 export type ReadResult = { ok: true; text: string; offset: number; end: number; total: number } | { ok: false; reason: string }
 
+const codePointWidth = (text: string, index: number): number => {
+  const lead = text.charCodeAt(index)
+  const trail = index + 1 < text.length ? text.charCodeAt(index + 1) : 0
+  return (lead & 0xfc00) === 0xd800 && (trail & 0xfc00) === 0xdc00 ? 2 : 1
+}
+
+/** The first `max` code points of `text`, never ending in half of a surrogate pair. */
+export function codePointPrefix(text: string, max: number): { text: string; truncated: boolean; count: number } {
+  let index = 0
+  let count = 0
+  while (index < text.length && count < max) {
+    index += codePointWidth(text, index)
+    count++
+  }
+  return { text: text.slice(0, index), truncated: index < text.length, count }
+}
+
+/** A paging window measured in code points, never splitting a surrogate pair. Lone surrogates remain single broken units. */
+export function codePointWindow(text: string, offset = 0, limit = DEFAULT_READ_CHARS): { text: string; offset: number; end: number; total: number } {
+  const wantedStart = Math.max(0, Number.isInteger(offset) ? offset : 0)
+  const size = Math.max(1, Math.min(Number.isInteger(limit) ? limit : DEFAULT_READ_CHARS, MAX_READ_CHARS))
+  let index = 0
+  let codePoints = 0
+  let startIndex: number | undefined
+  let endIndex: number | undefined
+  while (index < text.length) {
+    if (codePoints === wantedStart && startIndex === undefined) startIndex = index
+    if (codePoints === wantedStart + size && endIndex === undefined) endIndex = index
+    index += codePointWidth(text, index)
+    codePoints++
+  }
+  const start = Math.min(wantedStart, codePoints)
+  if (startIndex === undefined) startIndex = text.length
+  if (endIndex === undefined) endIndex = text.length
+  const end = Math.min(start + size, codePoints)
+  return { text: text.slice(startIndex, endIndex), offset: start, end, total: codePoints }
+}
+
 /** A window of the original text of a result Tameru shortened. Only results Tameru touched can be read this way. */
 export function readOriginal(session: SessionLike, ref: number, offset = 0, limit = DEFAULT_READ_CHARS): ReadResult {
   if (!Number.isInteger(ref) || ref < 0) return { ok: false, reason: 'the reference must be a whole number' }
   const item = listItems(session).find(candidate => candidate.ref === ref)
   if (!item) return { ok: false, reason: `no result shortened by Tameru has reference ${ref} in this chat` }
   const text = textOnly(session.eventAt(ref)!.data.message!)!
-  const start = Math.max(0, Math.min(Number.isInteger(offset) ? offset : 0, text.length))
-  const size = Math.max(1, Math.min(Number.isInteger(limit) ? limit : DEFAULT_READ_CHARS, MAX_READ_CHARS))
-  const end = Math.min(text.length, start + size)
-  return { ok: true, text: text.slice(start, end), offset: start, end, total: text.length }
+  return { ok: true, ...codePointWindow(text, offset, limit) }
 }
 
 export type WriteResult = { ok: true; replacementSeq: number } | { ok: false; reason: string }

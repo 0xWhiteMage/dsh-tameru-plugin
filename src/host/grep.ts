@@ -1,5 +1,5 @@
 import { textOnly } from './messages.ts'
-import { listItems } from './originals.ts'
+import { codePointPrefix, listItems } from './originals.ts'
 import type { SessionLike } from './shorten.ts'
 
 export const MAX_GREP_MATCHES = 200
@@ -122,7 +122,7 @@ const escapeLiteral = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]
  */
 export function grepOriginal(session: SessionLike, ref: number, pattern: string, options: { literal?: boolean; ignoreCase?: boolean; max?: number } = {}): GrepResult {
   if (!Number.isInteger(ref) || ref < 0) return { ok: false, reason: 'the reference must be a whole number' }
-  if (typeof pattern !== 'string' || pattern === '' || pattern.length > GREP_PATTERN_CHARS) return { ok: false, reason: `the pattern must be 1 to ${GREP_PATTERN_CHARS} characters` }
+  if (typeof pattern !== 'string' || pattern === '' || codePointPrefix(pattern, GREP_PATTERN_CHARS + 1).count > GREP_PATTERN_CHARS) return { ok: false, reason: `the pattern must be 1 to ${GREP_PATTERN_CHARS} characters` }
   const item = listItems(session).find(candidate => candidate.ref === ref)
   if (!item) return { ok: false, reason: `no result shortened by Tameru has reference ${ref} in this chat` }
   const flags = options.ignoreCase === true ? 'i' : ''
@@ -148,9 +148,10 @@ export function grepOriginal(session: SessionLike, ref: number, pattern: string,
       break
     }
     const line = lines[i]!
-    if (!matcher.test(line.length > GREP_LINE_SCAN ? line.slice(0, GREP_LINE_SCAN) : line)) continue
+    if (!matcher.test(codePointPrefix(line, GREP_LINE_SCAN).text)) continue
     matches++
-    if (out.length < cap) out.push(`${i + 1}: ${line.length > GREP_LINE_SHOW ? `${line.slice(0, GREP_LINE_SHOW)}…` : line}`)
+    const shown = codePointPrefix(line, GREP_LINE_SHOW)
+    if (out.length < cap) out.push(`${i + 1}: ${shown.truncated ? `${shown.text}…` : shown.text}`)
   }
   const note = `[${matches} matching line${matches === 1 ? '' : 's'}${stopped ? ` so far (the search stopped after ${GREP_BUDGET_MS} ms)` : ''} of ${lines.length}${matches > out.length ? `; the first ${out.length} are shown, narrow the pattern or read a window with offset` : ''}]`
   return { ok: true, text: out.length ? `${out.join('\n')}\n\n${note}` : note, matches, shown: out.length }
