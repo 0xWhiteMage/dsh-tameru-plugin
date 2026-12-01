@@ -308,6 +308,32 @@ test('with stock automatic compaction on, an extract above the stock cut is stil
   assert.equal(events.length, before, 'nothing was written')
 })
 
+// The hybrid exemption rests on a stock cut rewriting the same suffix. With automatic compaction off there is no such cut, so a hybrid
+// replacement above the stock cut must pass the share test itself, not ride the exemption.
+test('hybrid: with stock automatic compaction off, an above-cut replacement must pass the share test', async () => {
+  const { ctx, events } = pass(async () => ({ ...extract, confidence: DEFAULT_SHORTEN.minConfidence }))
+  // A share the saving cannot meet: the replacement saves little against the whole remaining surface.
+  ctx.options = { ...ctx.options, share: 0.99 }
+  ctx.trigger = { thresholdChars: 10, cutChars: 40, hybrid: true, stockAutomatic: false }
+  ctx.reasons = {}
+  const before = events.length
+  const outcome = await shortenPass(ctx)
+  // The extract is accepted and above the stock cut, but the saving cannot pay for the rewrite, so nothing is written.
+  assert.equal(outcome.kind, 'skipped', JSON.stringify({ outcome, reasons: ctx.reasons }))
+  assert.equal(events.length, before, 'nothing was written')
+})
+
+test('hybrid: with stock automatic compaction on, the above-cut replacement rides the exemption', async () => {
+  const { ctx, events } = pass(async () => ({ ...extract, confidence: DEFAULT_SHORTEN.minConfidence }))
+  ctx.options = { ...ctx.options, share: 0.99 }
+  // The extract must still FIT the stock cut when automatic compaction is on (the stock-size veto applies there).
+  ctx.trigger = { thresholdChars: 10, cutChars: 200, hybrid: true, stockAutomatic: true }
+  ctx.reasons = {}
+  const outcome = await shortenPass(ctx)
+  // The stock cut rewrites that suffix anyway, so the pay-back test does not apply.
+  assert.equal(outcome.kind, 'applied', JSON.stringify({ outcome, reasons: ctx.reasons }))
+})
+
 test('a request over the worker\'s line cap gets the too_large header without an engine call', async () => {
   // 6M code points (under the 8M engine limit) but ~18 MiB serialized: over the worker's 16 MiB line cap,
   // so it is never answered — the pass must write the read-original header itself, not strike out.

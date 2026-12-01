@@ -578,9 +578,10 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
   if (answered === 0 && planned.length === 0) return { kind: 'skipped', reason: late || waiting ? 'over_budget' : 'engine_unavailable' }
   if (planned.length === 0) return { kind: 'skipped', reason: unsure > 0 ? 'not_confident' : 'no_candidates' }
   let batch: Planned[]
-  if (pass.trigger?.hybrid) {
+  if (pass.trigger?.hybrid && pass.trigger.stockAutomatic !== false) {
     // what the stock pruner would cut is replaced without a pay-back test (the cut rewrites the prompt from there anyway); an item it would
-    // not cut keeps the share rule, except after the first replaced cut, whose rewrite it shares
+    // not cut keeps the share rule, except after the first replaced cut, whose rewrite it shares. This exemption rests on a stock cut
+    // rewriting the same suffix; with automatic compaction off there is no such cut, so every replacement must pass the share test itself.
     const cuts = planned.filter(item => codePointLength(item.candidate.text) > pass.trigger!.thresholdChars)
     const others = planned.filter(item => codePointLength(item.candidate.text) <= pass.trigger!.thresholdChars)
     const firstCut = cuts.length ? Math.min(...cuts.map(item => item.candidate.seq)) : Infinity
