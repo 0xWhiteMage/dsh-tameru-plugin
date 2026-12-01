@@ -27,13 +27,19 @@ export const emptyTrail = (): Trail => ({ files: new Map(), commands: new Map(),
 
 /** One short plain line: no control characters, hidden ones shown as `⟦U+XXXX⟧`, no markup that could pass as structure, no tags, bounded length. */
 export function safeLine(text: string, max = LINE_CHARS, carried = false): string {
+  // C1 (U+0080-U+009F) is not C0 and not default-ignorable, so neither range caught it; U+0085 is a real line break and U+009B a
+  // terminal control, so a trail entry could read as two lines to the model while a person saw one. `showHidden` now shows them, but a
+  // line must hold no control characters at all: both blocks become a space here.
   const line = showHidden(text, carried)
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(new RegExp(`[${String.fromCharCode(0x2028, 0x2029)}]`, 'g'), ' ')
+    .replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, ' ').replace(new RegExp(`[${String.fromCharCode(0x2028, 0x2029)}]`, 'g'), ' ')
     .replace(/[`<>]/g, "'")
     .replace(/\s+/g, ' ')
     .replace(/^[#>*\-\s]+/, '')
     .trim()
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+  // code points, not UTF-16 units: a slice at 140 units can split a surrogate pair and leave a lone half in a message that is then
+  // UTF-8 encoded (the HTTP body), where it becomes U+FFFD. Everywhere else in this codebase measures code points.
+  const points = Array.from(line)
+  return points.length > max ? `${points.slice(0, max - 1).join('')}…` : line
 }
 
 const READ_TOOL_NAME = /read|view|cat\b|open|list|glob|grep|search/i
