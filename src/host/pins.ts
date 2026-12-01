@@ -28,7 +28,22 @@ const SECRET_SHAPES: RegExp[] = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, // JWTs
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\b(?:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S{8,}/i,
+  /\b(?:password|passwd|passphrase|secret|api[_-]?key|token)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}')/i,
 ]
+
+const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
+
+/** Passphrases are often ordinary words, so the unquoted form needs length or credential-looking characters; quoted multi-word values are credential-shaped even when plain. This keeps instructions about generating a passphrase pin-able while refusing plausible passphrase values. */
+function passphraseAssignment(text: string): boolean {
+  for (const match of text.matchAll(PASSPHRASE_ASSIGNMENT)) {
+    const raw = match[1]
+    const quoted = raw.startsWith('"') || raw.startsWith("'")
+    const value = quoted ? raw.slice(1, -1) : raw
+    const capitals = (value.match(/[A-Z]/g) || []).length
+    if (value.length >= 8 && (quoted || value.length >= 12 || /[0-9]|[^A-Za-z0-9]/.test(value) || capitals >= 2)) return true
+  }
+  return false
+}
 
 export const HIDDEN_REFUSAL = 'That line holds invisible characters (such as bidi controls or Unicode tags) that the model would read but you would not see, so it was not pinned.'
 
@@ -37,7 +52,7 @@ export function refusal(text: string): string | undefined {
   if (text.trim().length === 0) return 'There is nothing to pin.'
   if (hasHidden(text)) return HIDDEN_REFUSAL
   if (text.length > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${text.length}).`
-  if (SECRET_SHAPES.some(shape => shape.test(text))) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
+  if (SECRET_SHAPES.some(shape => shape.test(text)) || passphraseAssignment(text)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
   return undefined
 }
 
