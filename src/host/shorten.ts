@@ -183,7 +183,7 @@ export function findCandidates(session: SessionLike, entries: Entry[], options: 
       text = originalText
       origin = sources![0]!
     }
-    if (text.length < options.minResultChars) continue // past TOO_LARGE_CHARS it is a candidate too — for the header, not the engine
+    if (codePointLength(text) < options.minResultChars) continue // past TOO_LARGE_CHARS it is a candidate too — for the header, not the engine
     if (alreadyShortened(text) || hasSpillNotice(text)) continue
     const callId = message.toolCallId ?? message.source?.callId
     if (typeof callId !== 'string' || callId === '') continue
@@ -226,12 +226,12 @@ export function droppedSummary(dropped: readonly Dropped[]): string {
  */
 export function shortenedText(original: string, extract: string, ref: number, dropped: readonly Dropped[] = []): string {
   const summary = droppedSummary(dropped)
-  return `${SHORTENED_PREFIX}${original.length.toLocaleString('en-US')} to ${extract.length.toLocaleString('en-US')} characters;${summary ? ` dropped: ${summary};` : ''} read the original with ${READ_TOOL} ref=${ref}]\n${extract}`
+  return `${SHORTENED_PREFIX}${codePointLength(original).toLocaleString('en-US')} to ${codePointLength(extract).toLocaleString('en-US')} characters;${summary ? ` dropped: ${summary};` : ''} read the original with ${READ_TOOL} ref=${ref}]\n${extract}`
 }
 
 /** The header alone, for a result the engine cannot analyse (`too_large`): the model can still read the original. */
 export function tooLargeText(original: string, ref: number): string {
-  return `${SHORTENED_PREFIX}${original.length.toLocaleString('en-US')} characters; too large to analyse; read the original with ${READ_TOOL} ref=${ref}]`
+  return `${SHORTENED_PREFIX}${codePointLength(original).toLocaleString('en-US')} characters; too large to analyse; read the original with ${READ_TOOL} ref=${ref}]`
 }
 
 /**
