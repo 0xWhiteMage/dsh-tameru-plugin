@@ -140,7 +140,11 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
       return error instanceof Error ? error.message : String(error)
     }
   }
-  const valid = (pins: unknown): string[] => (Array.isArray(pins) ? pins.filter((pin): pin is string => typeof pin === 'string').map(pin => clean(withoutHidden(pin))).filter(pin => refusal(pin) === undefined).slice(0, MAX_PINS) : [])
+  // A saved pin is cleaned the way a new one is: control characters fold to a SPACE first, and only then are the invisible ones stripped.
+  // Doing it the other way round deleted a C1 line break before `clean` could replace it with a space, so `Do not<U+0085>run tests` came back
+  // as `Do notrun tests` — words joined, and a pin that then matched a credential shape disappeared from the list.
+  const cleaned = (pin: string): string => clean(withoutHidden(pin.replace(/[\u0080-\u009f]+/g, ' ')))
+  const valid = (pins: unknown): string[] => (Array.isArray(pins) ? pins.filter((pin): pin is string => typeof pin === 'string').map(pin => cleaned(pin)).filter(pin => refusal(pin) === undefined).slice(0, MAX_PINS) : [])
   const change = (chat: string, apply: (pins: string[]) => PinResult): PinResult => {
     const data = load()
     if (!data) return { ok: false, reason: 'Could not save the pins: the saved ones could not be read, so they were left as they are.' }

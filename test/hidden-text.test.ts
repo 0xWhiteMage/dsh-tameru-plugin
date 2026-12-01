@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -9,6 +9,9 @@ import { runCommand, type CommandEnv } from '../src/host/commands.ts'
 import { emptyTrail, parseTrail, renderTrail, safeLine } from '../src/host/trail.ts'
 
 const RLO = '\u202e'
+// The C1 block (U+0080 to U+009F): U+0085 is a mandatory line break under UAX #14, U+009B an 8-bit CSI.
+const NEL = '\u0085'
+const C1 = ['\u0080', '\u0084', '\u0085', '\u0086', '\u009b', '\u009f']
 const tags = (text: string): string => [...text].map(char => String.fromCodePoint(0xe0000 + char.codePointAt(0)!)).join('')
 
 test('bidi controls, zero-width and filler characters, tags and stacked variation selectors are hidden text; joiners and single selectors are not', () => {
@@ -42,6 +45,31 @@ test('pins stored before this check are read without their hidden text', () => {
     const pins = filePins(folder)
     assert.deepEqual(pins.list('chat'), ['be brief', 'plain'])
     assert.ok(!hasHidden(pinsSection(pins.list('chat'))))
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+// A C1 line break in a saved pin must fold to a SPACE, not vanish: deleting it before the whitespace fold joined the words (`Do notrun tests`),
+// and a pin that then matched a credential shape dropped out of the list entirely. The exact text of an upgraded pin is asserted here, and
+// that a later edit keeps it.
+test('a saved pin keeps its word boundaries when a C1 line break is folded', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'tameru-c1-pins-'))
+  try {
+    writeFileSync(join(folder, 'pins.json'), JSON.stringify({ version: 1, chats: { chat: { pins: [`Do not${NEL}run tests`, `Use pass${NEL}word: placeholder`], updated: 1 } } }))
+    const pins = filePins(folder)
+    assert.deepEqual(pins.list('chat'), ['Do not run tests', 'Use pass word: placeholder'], 'words are separated, not joined')
+    assert.ok(!pins.list('chat').some(pin => pin.includes('Do notrun')), 'no joined word')
+    // The emitted section is one header and one numbered line per pin, and no C1 character survives into it.
+    const section = pinsSection(pins.list('chat'))
+    assert.equal(section.split(/\r\n|[\n\u0085\u2028\u2029]/).length, 3)
+    assert.ok(!hasHidden(section))
+    // Reading does not rewrite the file; a later edit writes the cleaned text and keeps both pins.
+    const onDisk = JSON.parse(readFileSync(join(folder, 'pins.json'), 'utf8'))
+    assert.ok(onDisk.chats.chat.pins.some((pin: string) => pin.includes(NEL)), 'the raw file is untouched by reading')
+    assert.ok(pins.add('chat', 'Run tests before pushing').ok)
+    const after = JSON.parse(readFileSync(join(folder, 'pins.json'), 'utf8'))
+    assert.deepEqual(after.chats.chat.pins, ['Do not run tests', 'Use pass word: placeholder', 'Run tests before pushing'])
   } finally {
     rmSync(folder, { recursive: true, force: true })
   }
@@ -92,8 +120,6 @@ test('a command with hidden characters at its ends is shown with them, and an ol
 // The C1 block (U+0080 to U+009F) is neither C0 nor default-ignorable, so both the old ranges missed it. U+0085 is a mandatory line
 // break under UAX #14 and U+009B an 8-bit CSI: one of them in a pin or a trail line made the model read two lines where a person saw one,
 // which let a tool argument forge a whole trail entry and let a pin forge a second "## Pinned by the user (Tameru)" header.
-const NEL = '\u0085'
-const C1 = ['\u0080', '\u0084', '\u0085', '\u0086', '\u009b', '\u009f']
 
 test('every C1 control is hidden text, shown as a character and removed by withoutHidden', () => {
   for (const char of C1) {
