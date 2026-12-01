@@ -122,7 +122,7 @@ const escapeLiteral = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]
  */
 export function grepOriginal(session: SessionLike, ref: number, pattern: string, options: { literal?: boolean; ignoreCase?: boolean; max?: number } = {}): GrepResult {
   if (!Number.isInteger(ref) || ref < 0) return { ok: false, reason: 'the reference must be a whole number' }
-  if (typeof pattern !== 'string' || pattern === '' || pattern.length > GREP_PATTERN_CHARS) return { ok: false, reason: `the pattern must be 1 to ${GREP_PATTERN_CHARS} characters` }
+  if (typeof pattern !== 'string' || pattern === '' || codePointPrefix(pattern, GREP_PATTERN_CHARS + 1).count > GREP_PATTERN_CHARS) return { ok: false, reason: `the pattern must be 1 to ${GREP_PATTERN_CHARS} characters` }
   const item = listItems(session).find(candidate => candidate.ref === ref)
   if (!item) return { ok: false, reason: `no result shortened by Tameru has reference ${ref} in this chat` }
   const flags = options.ignoreCase === true ? 'i' : ''

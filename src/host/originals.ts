@@ -159,14 +159,14 @@ const codePointWidth = (text: string, index: number): number => {
 }
 
 /** The first `max` code points of `text`, never ending in half of a surrogate pair. */
-export function codePointPrefix(text: string, max: number): { text: string; truncated: boolean } {
+export function codePointPrefix(text: string, max: number): { text: string; truncated: boolean; count: number } {
   let index = 0
   let count = 0
   while (index < text.length && count < max) {
     index += codePointWidth(text, index)
     count++
   }
-  return { text: text.slice(0, index), truncated: index < text.length }
+  return { text: text.slice(0, index), truncated: index < text.length, count }
 }
 
 /** A paging window measured in code points, never splitting a surrogate pair. Lone surrogates remain single broken units. */

@@ -119,6 +119,17 @@ test('grep scan and display bounds count astral characters whole', () => {
   }
 })
 
+test('the grep pattern cap counts astral characters whole', () => {
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message('ordinary output') } },
+    { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
+  ]
+  const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  assert.equal(grepOriginal(session, 0, '😀'.repeat(61)).ok, true)
+  assert.equal(grepOriginal(session, 0, '😀'.repeat(121)).ok, false)
+})
+
 test('grep checks its time budget every few lines instead of hundreds later', () => {
   const lines = Array.from({ length: 20 }, (_, i) => `filler ${i}`)
   lines[15] = 'needle after the first budget check'
