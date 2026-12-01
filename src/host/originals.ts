@@ -1,5 +1,6 @@
 import { KEPT_PREFIX, RESTORED_PREFIX, SHORTENED_PREFIX, STOCK_PRUNE_MARKER, contentBlocks, textOnly, touchedByTameru } from './messages.ts'
 import { appendPricedReplacement, type MeterLike, type SessionLike } from './shorten.ts'
+import { codePointLength } from './stub.ts'
 import { safeLine } from './trail.ts'
 
 /**
@@ -136,8 +137,8 @@ export function listItems(session: SessionLike): Item[] {
       state,
       toolName: safeLine(typeof message.source?.name === 'string' ? message.source.name : '', 60),
       label: callLabel(session, ref, original?.data.message?.toolCallId ?? original?.data.message?.source?.callId),
-      originalChars: originalText.length,
-      shownChars: text.length,
+      originalChars: codePointLength(originalText),
+      shownChars: codePointLength(text),
       onSurface: surface.has(seq),
       cutByHarness: isStockCut(session, seq),
       ...(sourcesOf(session, tameruNodeOf(session, seq))?.[1] !== undefined ? { previousSeq: sourcesOf(session, tameruNodeOf(session, seq))![1]! } : {}),

@@ -66,6 +66,20 @@ test('code-point windows do not split pairs or skip characters after lone surrog
   assert.equal(codePointWindow(lone, 5000, 10).text, '😀z')
 })
 
+test('listed original and shown sizes count astral characters whole', () => {
+  const originalText = '😀'.repeat(20)
+  const shownText = `${SHORTENED_PREFIX}20 to 5 characters]\n` + '🔥'.repeat(5)
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message(originalText) } },
+    { seq: 1, type: 'tool/result', data: { message: message(shownText) }, sourceEventSeqs: [0] },
+  ]
+  const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  const item = listItems(session)[0]!
+  assert.equal(item.originalChars, 20)
+  assert.equal(item.shownChars, [...shownText].length)
+})
+
 test('only results Tameru touched can be read: not other results, not other numbers', { skip }, async () => {
   const { w, client, items } = await shortenedChat()
   try {
