@@ -63,7 +63,16 @@ const SECRET_SHAPES: RegExp[] = [
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
 const MULTIWORD_PASSPHRASE_ASSIGNMENT = /^\s*(?:password|passwd|passphrase)\s*[:=]\s*(\S+(?:\s+\S+)+?)\s*[.!?]?\s*$/i
-const PASSWORD_LENGTH_POLICY_VALUE = /^(?:(?:use|choose|prefer|requires?|required|must|should|be|is|at|least|most|minimum|maximum|of|an?|no|more|fewer|than)\s+)*\d+\s*-?\s*(?:characters|character|chars|char)\b(?:\s+(?:minimum|min|maximum|max|or|more|fewer|with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$/i
+const LENGTH_UNIT = String.raw`\d+\s*-?\s*(?:characters|character|chars|char)\b`
+const POLICY_PREFIX = String.raw`(?:(?:use|choose|prefer|requires?|required|must|should|be|is)\s+)*`
+const POLICY_COMPARATOR = String.raw`(?:at\s+least|at\s+most|a\s+minimum\s+of|a\s+maximum\s+of|minimum\s+of|maximum\s+of|minimum|maximum|no\s+more\s+than|no\s+fewer\s+than)\s+`
+const POLICY_SUFFIX = String.raw`(?:\s+(?:minimum|min|maximum|max|or|more|fewer|with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*`
+// Exact length-policy prose only: a comparator/minimum/maximum must constrain the numeric length. A bare number plus
+// "characters" can itself be a compact credential-shaped passphrase, so it is not enough for the exemption.
+const PASSWORD_LENGTH_POLICY_VALUE = new RegExp(
+  '^' + POLICY_PREFIX + '(?:' + POLICY_COMPARATOR + LENGTH_UNIT + '|' + LENGTH_UNIT + String.raw`\s+(?:minimum|min|maximum|max|or\s+more|or\s+fewer)\b` + ')' + POLICY_SUFFIX + String.raw`\s*[.!?]?\s*$`,
+  'i',
+)
 
 /**
  * Passphrases are often ordinary words, so the unquoted form needs length or credential-looking characters; quoted multi-word values are
@@ -72,8 +81,12 @@ const PASSWORD_LENGTH_POLICY_VALUE = /^(?:(?:use|choose|prefer|requires?|require
  * `passphrase = correcthorsebattery` is refused.
  */
 function multiwordPassphraseAssignment(text: string): boolean {
+  return MULTIWORD_PASSPHRASE_ASSIGNMENT.test(text)
+}
+
+function exactPasswordLengthPolicy(text: string): boolean {
   const match = MULTIWORD_PASSPHRASE_ASSIGNMENT.exec(text)
-  return match !== null && !PASSWORD_LENGTH_POLICY_VALUE.test(match[1] ?? '')
+  return match !== null && PASSWORD_LENGTH_POLICY_VALUE.test(match[1] ?? '')
 }
 
 function passphraseAssignment(text: string): boolean {
@@ -100,7 +113,7 @@ export function refusal(text: string): string | undefined {
   if (text.trim().length === 0) return 'There is nothing to pin.'
   if (hasHidden(text)) return HIDDEN_REFUSAL
   if (text.length > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${text.length}).`
-  if (SECRET_SHAPES.some(shape => shape.test(text)) || passphraseAssignment(text) || multiwordPassphraseAssignment(text)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
+  if (!exactPasswordLengthPolicy(text) && (SECRET_SHAPES.some(shape => shape.test(text)) || passphraseAssignment(text) || multiwordPassphraseAssignment(text))) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
   return undefined
 }
 
