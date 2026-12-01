@@ -280,6 +280,34 @@ test('an extract within the stock cut in code points is not declined on its UTF-
   assert.ok(typeof text === 'string' && text.includes('🔥'))
 })
 
+// With the backend's automatic compaction OFF there is no stock cut to fit: an accepted, token-saving extract longer than the stock cut must
+// still be written. Declining it for a cut that never happens leaves the full output in context and puts the result in the decline set, so
+// later passes skip it too.
+test('with stock automatic compaction off, an accepted extract above the stock cut is still written', async () => {
+  const { ctx, events } = pass(async () => ({ ...extract, confidence: DEFAULT_SHORTEN.minConfidence }))
+  ctx.options = { ...ctx.options, share: 0 }
+  // `cutChars` is tiny, so the extract is well above it — but stockAutomatic is false, so the veto must not apply.
+  ctx.trigger = { thresholdChars: 10, cutChars: 40, hybrid: false, stockAutomatic: false }
+  ctx.reasons = {}
+  const outcome = await shortenPass(ctx)
+  assert.equal(outcome.kind, 'applied', JSON.stringify({ outcome, reasons: ctx.reasons }))
+  assert.ok(outcome.kind === 'applied' && outcome.freedTokens > 0, 'a real saving was written')
+  const text = events.at(-1)?.data.message?.content?.[0]?.text
+  assert.ok(typeof text === 'string' && text.includes('ERROR: build failed'))
+})
+
+test('with stock automatic compaction on, an extract above the stock cut is still declined', async () => {
+  const { ctx, events } = pass(async () => ({ ...extract, confidence: DEFAULT_SHORTEN.minConfidence }))
+  ctx.options = { ...ctx.options, share: 0 }
+  ctx.trigger = { thresholdChars: 10, cutChars: 40, hybrid: false, stockAutomatic: true }
+  ctx.reasons = {}
+  const before = events.length
+  const outcome = await shortenPass(ctx)
+  assert.equal(outcome.kind, 'skipped')
+  assert.equal(ctx.reasons?.['longer_than_stock_cut'], 1, 'the stock-size veto applied')
+  assert.equal(events.length, before, 'nothing was written')
+})
+
 test('a request over the worker\'s line cap gets the too_large header without an engine call', async () => {
   // 6M code points (under the 8M engine limit) but ~18 MiB serialized: over the worker's 16 MiB line cap,
   // so it is never answered — the pass must write the read-original header itself, not strike out.

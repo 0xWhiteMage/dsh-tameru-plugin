@@ -77,3 +77,13 @@ export function compactionIsManagedElsewhere(backend: BackendLike | undefined): 
   }
   return false
 }
+
+/**
+ * True when the backend's own automatic compaction (and so its tool-result pruner) will run, which is what the `at-trigger` and `hybrid`
+ * policies schedule their pass against. `config.auto === false` turns it off: the threshold still marks when the backend WOULD have
+ * compacted, but no cut follows, so a policy must not decline an extract for being longer than a cut that never happens. An absent config
+ * is the stock default (`auto: true`).
+ */
+export function stockPruningEnabled(backend: BackendLike | undefined): boolean {
+  return backend?.config?.auto !== false
+}

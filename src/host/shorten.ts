@@ -279,7 +279,18 @@ export interface PassContext {
    * none is protected, the pay-back rule does not apply (the cut rewrites the same prompt from the same place), and an extract that
    * is longer than the cut would leave is declined, so the stock cut happens as it would have.
    */
-  trigger?: { thresholdChars: number; cutChars: number; /** `hybrid`: the ordinary candidates and options, acting only at the trigger (see `policy: 'hybrid'`). */ hybrid?: boolean }
+  trigger?: {
+    thresholdChars: number
+    cutChars: number
+    /** `hybrid`: the ordinary candidates and options, acting only at the trigger (see `policy: 'hybrid'`). */
+    hybrid?: boolean
+    /**
+     * False when the backend's own automatic compaction (and so its pruner) is switched off. The threshold still schedules the pass, but
+     * no stock cut will follow, so the stock-size veto and the all-or-nothing guard are wrong to apply: a token-saving extract above the
+     * stock cut would be declined for a cut that never happens, and the model would keep the full output.
+     */
+    stockAutomatic?: boolean
+  }
   /** A listener for what the pass decided and wrote, for measurements. It must not throw and changes nothing. */
   observe?: (event: PassEvent) => void
   /** A second worker for precomputed extracts: the pass asks it for candidates ahead of the inline calls so the next
@@ -535,7 +546,9 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
       const extracts = result.screened ? [result.text, SCREENED_WITHHELD] : [result.text]
       for (const extract of extracts) {
         const newText = shortenedText(candidate.text, extract, candidate.origin, result.dropped)
-        if (pass.trigger && codePointLength(newText) > pass.trigger.cutChars) {
+        // The stock-size veto applies only when a stock cut will really follow. With the backend's automatic compaction off there is no
+        // cut to fit, so a token-saving extract above the stock size must be kept rather than declined for a cut that never happens.
+        if (pass.trigger && pass.trigger.stockAutomatic !== false && codePointLength(newText) > pass.trigger.cutChars) {
           declineReason = 'longer_than_stock_cut'
           continue
         }
@@ -581,10 +594,10 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
     setAside(planned.filter(item => !chosen.has(item)), 'share')
   }
   if (batch.length === 0) return { kind: 'skipped', reason: 'not_worth_it' }
-  if (pass.trigger) {
-    // The stock pruner runs only while the prompt is still at the trigger. If these replacements bring it under while results it would
-    // cut stay in full, nothing cuts them and the prompt is back at the trigger a few steps later (a repeated cache rewrite): so write
-    // only if the pruner will still run, or nothing it would cut is left.
+  // The stock pruner runs only while the prompt is still at the trigger. If these replacements bring it under while results it would cut
+  // stay in full, nothing cuts them and the prompt is back at the trigger a few steps later (a repeated cache rewrite): so write only if
+  // the pruner will still run, or nothing it would cut is left. With automatic compaction off there is no pending cut, so the guard is moot.
+  if (pass.trigger && pass.trigger.stockAutomatic !== false) {
     const inBatch = new Set(batch.map(item => item.candidate.seq))
     const left = entries.some(({ seq, event, message }) => event.type === 'tool/result' && !inBatch.has(seq) && Array.from(textOnly(message) ?? '').length > pass.trigger!.thresholdChars)
     const projected = measurement.totalTokens - batch.reduce((sum, item) => sum + (item.beforeTokens - item.afterTokens), 0)
