@@ -159,14 +159,15 @@ function fromWireDecision(value: unknown): Decision | undefined {
 }
 
 /**
- * A decision the host can act on. The host acts on `decision.accept` alone (it reads no confidence itself, by design), so a decision that
- * claims `accept` while its reason is a confidence failure is a contradiction the host must not follow: it would write a result the engine's
- * own gate declined. Such a decision is dropped, which makes the caller fall back to the legacy rule and decline.
+ * A decision the host can act on. The host acts on `decision.accept` alone (it reads no confidence itself, by design). A decision that claims
+ * `accept` while its reason is a confidence failure is a contradiction: the host must not follow it, and it must not fall through to the
+ * legacy rule either (that fallback exists for a worker with NO verdict, and a contradictory verdict is not a missing one). It becomes an
+ * explicit decline with the reason the worker gave, so the caller declines for the right reason.
  */
 function usableDecision(value: unknown): Decision | undefined {
   const decision = fromWireDecision(value)
   if (decision === undefined) return undefined
-  if (decision.accept && decision.reason === 'low_confidence') return undefined
+  if (decision.accept && decision.reason === 'low_confidence') return { ...decision, accept: false }
   return decision
 }
 

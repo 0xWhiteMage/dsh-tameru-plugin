@@ -45,15 +45,18 @@ test('every numeric field of a wire result is bounded, whatever the worker sends
 })
 
 // The host acts on `decision.accept` alone and reads no confidence itself (an architecture test enforces that). A decision that claims
-// `accept` while its reason is a confidence failure is therefore a contradiction it must not follow: dropping the decision makes the caller
-// fall back to the legacy rule and decline, so a worker cannot talk the host into writing what its own gate rejected.
-test('a decision that accepts while reporting a confidence failure is dropped', () => {
-  const contradiction = fromWireResult({ text: 'x', confidence: 0.1, fail_open: false, sanitized: false, decision: { accept: true, reason: 'low_confidence', basis: '' } })!
-  assert.equal(contradiction.decision, undefined, 'the contradictory decision is dropped')
+// `accept` while its reason is a confidence failure is a contradiction: it must become an explicit DECLINE, not be dropped. Dropping it would
+// send the reply through the legacy rule (the fallback for a worker with NO verdict), and a high enough score there would write the extract.
+test('a decision that accepts while reporting a confidence failure becomes an explicit decline', () => {
+  const contradiction = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: false, decision: { accept: true, reason: 'low_confidence', basis: '' } })!
+  assert.deepEqual(contradiction.decision, { accept: false, reason: 'low_confidence', basis: '' }, 'an explicit decline, not a missing verdict')
   const normal = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: false, decision: { accept: true, reason: 'ok', basis: '' } })!
   assert.deepEqual(normal.decision, { accept: true, reason: 'ok', basis: '' }, 'a consistent decision is kept')
   const declining = fromWireResult({ text: 'x', confidence: 0.1, fail_open: false, sanitized: false, decision: { accept: false, reason: 'low_confidence', basis: '' } })!
   assert.equal(declining.decision?.accept, false, 'a consistent decline is kept')
+  // A reply with NO decision still has none, so the legacy fallback still runs for an older worker.
+  const none = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: false })!
+  assert.equal(none.decision, undefined, 'a missing verdict stays missing')
 })
 
 test('line splitting preserves UTF-8 across every byte boundary and ignores empty CRLF lines', () => {
