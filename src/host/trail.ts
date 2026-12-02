@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { TRAIL_NOTE_PREFIX, contentBlocks, showHidden, textOnly, type Message } from './messages.ts'
+import { TRAIL_NOTE_PREFIX, contentBlocks, showHidden, textOnly, withoutHidden, type Message } from './messages.ts'
 import type { SessionLike } from './shorten.ts'
 
 /**
@@ -15,6 +15,30 @@ const MAX_COMMANDS = 12
 const MAX_FAILED = 8
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,60}$/
 const LINE_CHARS = 140
+const PASSWORD_SCAN_CHARS = 4000
+const REDACTED = '<redacted>'
+const SHORT_PASSWORD = /(?:^|[\s\"'])-p\s*\S/
+const ZIP_PASSWORD = /(?:^|[\s\"'])-P\s*\S/
+
+/** True when a command line carries a password in an explicit tool flag. Detection is deliberately conservative: a rare look-alike is
+ * redacted rather than a credential copied forward. Only a bounded prefix is scanned; the visible entry itself is capped separately. */
+function explicitPasswordFlag(text: string): boolean {
+  const line = withoutHidden(text).replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, ' ').replace(/\s+/g, ' ').replace(/["']/g, '').replace(/\\/g, '/').slice(0, PASSWORD_SCAN_CHARS)
+  const lower = line.toLowerCase()
+  if (/\bsshpass(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
+  if (/\b(?:7z|7zz|7za|7zr)(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
+  if (/\b(?:mysql|mariadb)(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
+  if (/\bzip(?:cloak)?(?:\.exe)?\b/.test(lower) && ZIP_PASSWORD.test(line)) return true
+  if (/\bopenssl(?:\.exe)?\b/.test(lower) && /(?:^|\s)-pass(?:out)?\s+pass:\S/.test(line)) return true
+  if (/\b(?:docker|podman)(?:\.exe)?\b[^\n;|&]{0,80}\blogin\b/.test(lower) && (SHORT_PASSWORD.test(line) || /(?:^|\s)--password(?:=|\s+\S)/.test(line))) return true
+  return false
+}
+
+/** One command as it may be shown in the trail, with explicit password flags removed before truncation can leave a partial secret. */
+function safeCommand(text: string): string {
+  const first = text.replace(/^[ \t\r\n]+/, '').split('\n')[0] ?? ''
+  return explicitPasswordFlag(first) ? REDACTED : safeLine(first)
+}
 
 export interface Trail {
   files: Map<string, Set<'read' | 'edited'>>
@@ -74,7 +98,7 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
       if (block.type !== 'tool-call' || typeof block.id !== 'string') continue
       const name = String(block.name ?? '')
       const args = parseArgs(block.arguments)
-      const command = typeof args.command === 'string' ? safeLine(args.command.replace(/^[ \t\r\n]+/, '').split('\n')[0] ?? '') : undefined
+      const command = typeof args.command === 'string' ? safeCommand(args.command) : undefined
       // A call id can be REUSED by a later invocation. Once the earlier one has its result (`settled`), the id belongs to the new one and
       // takes the new tool name and command; before that it is the same invocation still waiting, so they are kept. Either way the entry
       // exists.

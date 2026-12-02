@@ -23,6 +23,30 @@ test('safe lines: no markup, no control characters, no line breaks, bounded', ()
   assert.ok(safeLine('a'.repeat(500)).endsWith('…'))
 })
 
+test('commands carrying explicit password flags are redacted before they are bounded', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  const call = (id: string, command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name: 'bash', arguments: JSON.stringify({ command }) }] })
+  for (const [id, command] of [
+    ['ssh', 'sshpass -p hunter22 ssh host'],
+    ['seven', '7z x -pcorrecthorse archive.7z'],
+    ['zip', 'zip -P hunter22 out.zip secret.txt'],
+    ['mysql', 'mysql -pmypass12 db'],
+    ['openssl', 'openssl enc -pass pass:hunter22 file'],
+    ['docker', 'docker login -p hunter22 registry.example'],
+    ['windows', 'C\\\\Tools\\\\sshpass.exe -p hunter22 ssh host'],
+    ['hidden', 'sshpass\u200b -p hunter22 ssh host'],
+    ['spaced', `sshpass -p${' '.repeat(5000)} hunter22 ssh host`],
+    ['quoted', `sshpass '-p' 'hunter22' ssh host`],
+    ['quoted-tool', `sshpas''s -p hunter22 ssh host`],
+  ] as const) noteMessage(trail, call(id, command), calls)
+  noteMessage(trail, call('plain', 'npm test -- -print'), calls)
+  const note = renderTrail(trail)
+  for (const secret of ['hunter22', 'correcthorse', 'mypass12']) assert.ok(!note.includes(secret), `${secret} must not reach the Artifact Trail`)
+  assert.match(note, /- <redacted>/)
+  assert.match(note, /npm test -- -print/, 'ordinary look-alike flags remain visible')
+})
+
 test('after a compaction the trail lists files, commands and distinct errors, from typed fields only', { skip }, async () => {
   const w = await workedChat()
   try {
