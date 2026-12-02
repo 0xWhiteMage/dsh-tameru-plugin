@@ -211,12 +211,15 @@ export class EngineClient {
    * work, so one slow request cannot fail the ones queued behind it.
    */
   private call(build: (id: number) => Record<string, unknown>, extraMs = 0, capMs?: number): Promise<Record<string, unknown> | undefined> {
-    const run = this.tail.then(() => this.callNow(build, extraMs, capMs))
+    // Requests are serial. Make the cap a deadline NOW so time spent queued behind another call counts against it too.
+    const deadlineMs = capMs === undefined ? undefined : Date.now() + capMs
+    const run = this.tail.then(() => this.callNow(build, extraMs, deadlineMs))
     this.tail = run.then(() => undefined, () => undefined)
     return run
   }
 
-  private async callNow(build: (id: number) => Record<string, unknown>, extraMs = 0, capMs?: number): Promise<Record<string, unknown> | undefined> {
+  private async callNow(build: (id: number) => Record<string, unknown>, extraMs = 0, deadlineMs?: number): Promise<Record<string, unknown> | undefined> {
+    const capMs = deadlineMs === undefined ? undefined : Math.max(0, deadlineMs - Date.now())
     if (this.disposed || (capMs !== undefined && capMs <= 0)) return undefined
     // after repeated failures the engine rests, then is tried again: a bad minute must not switch it off until the
     // Harness restarts. The rest ends after `recoverySteps` host steps or `cooldownMs`, whichever comes first — a
