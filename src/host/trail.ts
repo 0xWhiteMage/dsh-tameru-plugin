@@ -22,8 +22,7 @@ const ZIP_PASSWORD = /(?:^|[\s\"'])-P\s*\S/
 
 /** True when a command line carries a password in an explicit tool flag. Detection is deliberately conservative: a rare look-alike is
  * redacted rather than a credential copied forward. Only a bounded prefix is scanned; the visible entry itself is capped separately. */
-function explicitPasswordFlag(text: string): boolean {
-  const line = withoutHidden(text).replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, ' ').replace(/\s+/g, ' ').replace(/["']/g, '').replace(/\\/g, '/').slice(0, PASSWORD_SCAN_CHARS)
+function passwordFlagIn(line: string): boolean {
   const lower = line.toLowerCase()
   if (/\bsshpass(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
   if (/\b(?:7z|7zz|7za|7zr)(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
@@ -32,6 +31,12 @@ function explicitPasswordFlag(text: string): boolean {
   if (/\bopenssl(?:\.exe)?\b/.test(lower) && /(?:^|\s)-pass(?:in|out)?\s+pass:\S/.test(line)) return true
   if (/\b(?:docker|podman)(?:\.exe)?\b[^\n;|&]{0,80}\blogin\b/.test(lower) && (SHORT_PASSWORD.test(line) || /(?:^|\s)--password(?:=|\s+\S)/.test(line))) return true
   return false
+}
+
+function explicitPasswordFlag(text: string): boolean {
+  const line = withoutHidden(text).replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, ' ').replace(/\s+/g, ' ').replace(/["']/g, '').slice(0, PASSWORD_SCAN_CHARS)
+  // Windows paths need separators preserved; shell escaping needs them dropped (`sshpas\s` is still `sshpass`).
+  return passwordFlagIn(line.replace(/\\/g, '/')) || passwordFlagIn(line.replace(/\\/g, ''))
 }
 
 /** One command as it may be shown in the trail, with explicit password flags removed before truncation can leave a partial secret. */

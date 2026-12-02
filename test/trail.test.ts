@@ -42,6 +42,7 @@ test('commands carrying explicit password flags are redacted before they are bou
     ['spaced', `sshpass -p${' '.repeat(5000)} hunter22 ssh host`],
     ['quoted', `sshpass '-p' 'hunter22' ssh host`],
     ['quoted-tool', `sshpas''s -p hunter22 ssh host`],
+    ['escaped-tool', `sshpas\\s -p hunter22 ssh host`],
   ] as const) noteMessage(trail, call(id, command), calls)
   noteMessage(trail, call('plain', 'npm test -- -print'), calls)
   const note = renderTrail(trail)
