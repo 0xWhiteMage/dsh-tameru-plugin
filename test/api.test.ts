@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -212,6 +212,22 @@ test('only what the user changed in the panel is saved: the profile\'s values ar
     assert.equal((await p.call('settings')).settings.values.share, 0.2)
     const reset = await p.call('settings', { patch: { share: null } })
     assert.equal(reset.settings.values.share, 0.5, 'reset goes back to the profile\'s value, not the built-in default')
+  } finally {
+    await p.close()
+  }
+})
+
+test('panel pin undo restores the old position through the restore route', { skip }, async () => {
+  const p = await panel({ steps: 0 })
+  try {
+    mkdirSync(join(p.home, 'tameru'), { recursive: true })
+    writeFileSync(join(p.home, 'tameru', 'pins.json'), JSON.stringify({ version: 1, chats: { [p.sessionId]: { pins: ['one', 'two', 'three', 'four', 'five', 'six'], updated: 1 } } }))
+    assert.deepEqual((await p.call('state')).pins, ['one', 'two', 'three', 'four', 'five'])
+    assert.deepEqual((await p.call('unpin', { position: 2 })).pins, ['one', 'three', 'four', 'five', 'six'])
+    const restored = await p.call('restore-pin', { text: 'two', position: 2 })
+    assert.deepEqual(restored, { ok: true, pins: ['one', 'two', 'three', 'four', 'five'] })
+    assert.deepEqual((await p.call('state')).pins, ['one', 'two', 'three', 'four', 'five'])
+    assert.deepEqual(JSON.parse(readFileSync(join(p.home, 'tameru', 'pins.json'), 'utf8')).chats[p.sessionId].pins, ['one', 'two', 'three', 'four', 'five', 'six'])
   } finally {
     await p.close()
   }

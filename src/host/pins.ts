@@ -14,6 +14,8 @@ export interface PinStore {
   list(chat: string): string[]
   add(chat: string, text: string): PinResult
   remove(chat: string, position: number): PinResult
+  /** Put back a removed visible pin at its old position, even when an overflow pin has since filled the last visible slot. */
+  restore(chat: string, text: string, position: number): PinResult
   /** Forget every chat's pins (the `purge` command). Returns an error message, or `undefined` on success. */
   purge(): string | undefined
 }
@@ -121,6 +123,19 @@ function removeFrom(pins: string[], position: number): PinResult {
   return { ok: true, pins: pins.filter((_, index) => index !== position - 1) }
 }
 
+function restoreTo(pins: string[], raw: string, position: number): PinResult {
+  // A restore is not an ordinary add: overflow may have filled the last visible slot, and a legacy duplicate must come back exactly.
+  // The credential/hidden checks still apply because the text arrives from the caller; the count, duplicate and total-size gates do not.
+  const text = clean(raw)
+  const refused = hasHidden(raw) ? HIDDEN_REFUSAL : refusal(text)
+  if (refused) return { ok: false, reason: refused }
+  if (!Number.isInteger(position) || position < 1 || position > Math.min(pins.length + 1, MAX_PINS)) {
+    return { ok: false, reason: `Choose a position from 1 to ${Math.min(pins.length + 1, MAX_PINS)}.` }
+  }
+  const at = position - 1
+  return { ok: true, pins: [...pins.slice(0, at), text, ...pins.slice(at)] }
+}
+
 export function memoryPins(): PinStore {
   const chats = new Map<string, string[]>()
   return {
@@ -134,6 +149,11 @@ export function memoryPins(): PinStore {
       const result = removeFrom(chats.get(chat) ?? [], position)
       if (result.ok) chats.set(chat, result.pins)
       return result
+    },
+    restore(chat, text, position) {
+      const result = restoreTo(chats.get(chat) ?? [], text, position)
+      if (result.ok) chats.set(chat, result.pins.slice(0, MAX_PINS))
+      return result.ok ? { ok: true, pins: result.pins.slice(0, MAX_PINS) } : result
     },
     purge: () => {
       chats.clear()
@@ -235,6 +255,7 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
     list: chat => valid(read().chats[chat]?.pins),
     add: (chat, text) => change(chat, pins => addTo(pins, text)),
     remove: (chat, position) => change(chat, pins => removeFrom(pins, position)),
+    restore: (chat, text, position) => change(chat, pins => restoreTo(pins, text, position)),
     purge: () => write({ version: 1, chats: Object.create(null) }),
   }
 }

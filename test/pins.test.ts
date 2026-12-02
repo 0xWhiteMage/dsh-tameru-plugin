@@ -192,6 +192,27 @@ test('removing a pin promotes valid overflow into the result and the next list',
   }
 })
 
+test('undo restores a removed pin at its old position and keeps displaced overflow stored', () => {
+  const folder = dir()
+  try {
+    const file = join(folder, 'tameru', 'pins.json')
+    mkdirSync(join(folder, 'tameru'), { recursive: true })
+    writeFileSync(file, JSON.stringify({ version: 1, chats: { chat: { pins: ['one', 'two', 'three', 'four', 'five', 'six'], updated: 1 } } }))
+    const store = filePins(join(folder, 'tameru'))
+    assert.ok(store.remove('chat', 2).ok)
+    assert.deepEqual(store.list('chat'), ['one', 'three', 'four', 'five', 'six'], 'the overflow pin is promoted')
+    assert.equal(store.add('chat', 'two').ok, false, 'the old plain-add undo shape still hits the visible cap')
+
+    const restored = store.restore('chat', 'two', 2)
+    assert.ok(restored.ok)
+    assert.deepEqual(restored.ok ? restored.pins : [], ['one', 'two', 'three', 'four', 'five'])
+    assert.deepEqual(store.list('chat'), ['one', 'two', 'three', 'four', 'five'], 'the pin is back at its old position')
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, ['one', 'two', 'three', 'four', 'five', 'six'], 'the displaced overflow pin is still stored')
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
 test('a folder that cannot be written gives an error message, not an exception', () => {
   const folder = dir()
   try {
