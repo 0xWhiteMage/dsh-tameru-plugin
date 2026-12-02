@@ -27,9 +27,9 @@ function explicitPasswordFlag(text: string): boolean {
   const lower = line.toLowerCase()
   if (/\bsshpass(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
   if (/\b(?:7z|7zz|7za|7zr)(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
-  if (/\b(?:mysql|mariadb)(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
+  if (/\b(?:mysql|mariadb)(?:\.exe)?\b/.test(lower) && (SHORT_PASSWORD.test(line) || /(?:^|\s)--password(?:=|\s+\S)/.test(line))) return true
   if (/\bzip(?:cloak)?(?:\.exe)?\b/.test(lower) && ZIP_PASSWORD.test(line)) return true
-  if (/\bopenssl(?:\.exe)?\b/.test(lower) && /(?:^|\s)-pass(?:out)?\s+pass:\S/.test(line)) return true
+  if (/\bopenssl(?:\.exe)?\b/.test(lower) && /(?:^|\s)-pass(?:in|out)?\s+pass:\S/.test(line)) return true
   if (/\b(?:docker|podman)(?:\.exe)?\b[^\n;|&]{0,80}\blogin\b/.test(lower) && (SHORT_PASSWORD.test(line) || /(?:^|\s)--password(?:=|\s+\S)/.test(line))) return true
   return false
 }
