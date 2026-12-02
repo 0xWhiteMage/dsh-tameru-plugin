@@ -33,6 +33,7 @@ test('a row\'s size cells show before and after, and a held row shows only what 
   assert.deepEqual(sizeCells({ state: 'shortened', originalChars: 52_300, shownChars: 2_100 }), { from: '52K', to: '2K', held: false })
   assert.deepEqual(sizeCells({ state: 'kept', originalChars: 14_800, shownChars: 14_900 }), { from: '', to: '15K', held: true })
   assert.equal(sizeCells({ state: 'restored', originalChars: 3_000, shownChars: 3_100 }).held, true)
+  assert.deepEqual(sizeCells({ state: 'kept', originalChars: 999, shownChars: 1_100 }), { from: '', to: '1K', held: true })
 })
 
 test('Off, Less, Normal and More map to the settings and back; anything else is custom; Off is just shortening off; nothing is guessed', () => {
