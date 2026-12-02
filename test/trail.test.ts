@@ -46,7 +46,7 @@ test('commands carrying explicit password flags are redacted before they are bou
   noteMessage(trail, call('plain', 'npm test -- -print'), calls)
   const note = renderTrail(trail)
   for (const secret of ['hunter22', 'correcthorse', 'mypass12']) assert.ok(!note.includes(secret), `${secret} must not reach the Artifact Trail`)
-  assert.match(note, /- <redacted>/)
+  assert.ok(note.includes("- [redacted]"))
   assert.match(note, /npm test -- -print/, 'ordinary look-alike flags remain visible')
 })
 
@@ -183,6 +183,27 @@ test('text that only looks like a trail note is not one: it neither settles what
   } finally {
     await w.ctx.fiber.dispose()
   }
+})
+
+test('different redacted commands keep their own failure status through carry-forward', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean; command?: string }>()
+  const call = (id: string, command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name: 'bash', arguments: JSON.stringify({ command }) }] })
+  const result = (id: string, isError: boolean) => ({ role: 'tool', toolCallId: id, isError, source: { kind: 'tool', name: 'bash' }, content: [{ type: 'text', text: 'x' }] })
+  noteMessage(trail, call('ok', 'sshpass -p hunter22 ssh one'), calls)
+  noteMessage(trail, result('ok', false), calls)
+  noteMessage(trail, call('bad', 'sshpass -p correcthorse ssh two'), calls)
+  noteMessage(trail, result('bad', true), calls)
+
+  const note = renderTrail(trail)
+  const lines = note.split('\n').filter(line => line.includes('[redacted]'))
+  assert.equal(lines.length, 2)
+  assert.equal(lines.filter(line => line.endsWith(' (failed)')).length, 1)
+  assert.ok(!note.includes('hunter22') && !note.includes('correcthorse'))
+
+  const carried = emptyTrail()
+  parseTrail(note, carried)
+  assert.equal(renderTrail(carried), note, 'carry-forward preserves the two independent statuses')
 })
 
 test('a chat seen for the first time is not handed a trail for a compaction from an earlier turn', { skip }, async () => {

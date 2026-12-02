@@ -16,7 +16,7 @@ const MAX_FAILED = 8
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,60}$/
 const LINE_CHARS = 140
 const PASSWORD_SCAN_CHARS = 4000
-const REDACTED = '<redacted>'
+const REDACTED = '[redacted]'
 const SHORT_PASSWORD = /(?:^|[\s\"'])-p\s*\S/
 const ZIP_PASSWORD = /(?:^|[\s\"'])-P\s*\S/
 
@@ -48,9 +48,16 @@ export interface Trail {
   /** Path to the tool-call id that named it, so a call that never produced a result can be dropped (an intent, not an act). One entry per
    *  call, not per path: a later call on the same path must not replace an earlier completed one's state. */
   pending: Array<{ path: string; callId: string; op: 'read' | 'edited' }>
+  /** Internal count giving each redacted command its own map key; never rendered. */
+  redacted?: number
 }
 
-export const emptyTrail = (): Trail => ({ files: new Map(), commands: new Map(), failed: new Map(), pending: [] })
+function nextRedactedKey(trail: Trail): string {
+  trail.redacted = (trail.redacted ?? 0) + 1
+  return `${REDACTED}\u0000${trail.redacted}`
+}
+
+export const emptyTrail = (): Trail => ({ files: new Map(), commands: new Map(), failed: new Map(), pending: [], redacted: 0 })
 
 /** One short plain line: no control characters, hidden ones shown as `⟦U+XXXX⟧`, no markup that could pass as structure, no tags, bounded length. */
 export function safeLine(text: string, max = LINE_CHARS, carried = false): string {
@@ -98,7 +105,8 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
       if (block.type !== 'tool-call' || typeof block.id !== 'string') continue
       const name = String(block.name ?? '')
       const args = parseArgs(block.arguments)
-      const command = typeof args.command === 'string' ? safeCommand(args.command) : undefined
+      const shownCommand = typeof args.command === 'string' ? safeCommand(args.command) : undefined
+      const command = shownCommand === REDACTED ? nextRedactedKey(trail) : shownCommand
       // A call id can be REUSED by a later invocation. Once the earlier one has its result (`settled`), the id belongs to the new one and
       // takes the new tool name and command; before that it is the same invocation still waiting, so they are kept. Either way the entry
       // exists.
@@ -176,7 +184,8 @@ export function parseTrail(text: string, into: Trail): void {
         into.files.set(path, ops)
       } else if (section === 'commands') {
         const failed = body.endsWith(' (failed)')
-        const command = safeLine(failed ? body.slice(0, -' (failed)'.length) : body, LINE_CHARS, carried)
+        const parsed = safeLine(failed ? body.slice(0, -' (failed)'.length) : body, LINE_CHARS, carried)
+        const command = parsed === REDACTED ? nextRedactedKey(into) : parsed
         if (command) into.commands.set(command, (into.commands.get(command) ?? false) || failed)
       } else {
         const match = /^([A-Za-z0-9_.:-]{1,60}) \((\d{1,5}) failed\)$/.exec(body)
@@ -196,7 +205,12 @@ export function renderTrail(trail: Trail): string {
   const files = [...trail.files.entries()].slice(-MAX_FILES)
   if (files.length) out.push('Files:', ...files.map(([path, ops]) => `- ${path} (${[...ops].sort().join(', ')})`))
   const commands = [...trail.commands.entries()].slice(-MAX_COMMANDS)
-  if (commands.length) out.push('Commands:', ...commands.map(([command, failed]) => `- ${command}${failed ? ' (failed)' : ''}`))
+  if (commands.length) {
+    out.push('Commands:', ...commands.map(([command, failed]) => {
+      const shown = command.startsWith(`${REDACTED}\u0000`) ? REDACTED : command
+      return `- ${shown}${failed ? ' (failed)' : ''}`
+    }))
+  }
   const failed = [...trail.failed.entries()].slice(-MAX_FAILED)
   if (failed.length) out.push('Failed tool calls:', ...failed.map(([tool, count]) => `- ${tool} (${count} failed)`))
   return out.join('\n')
