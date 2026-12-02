@@ -88,7 +88,7 @@ export function gaugeOf(pressure: Json | undefined, state: Json | null): { perce
 /** The size cells of a row: what the AI saw before and what it sees now. A held row shows only what it sees now. */
 export function sizeCells(item: Json): { from: string; to: string; held: boolean } {
   const held = item.state === 'kept' || item.state === 'restored'
-  return { from: held ? '' : compactChars(item.originalChars), to: compactChars(held ? item.originalChars : item.shownChars), held }
+  return { from: held ? '' : compactChars(item.originalChars), to: compactChars(item.shownChars), held }
 }
 
 /** `{n}` and `{percent}` and the like in a shared string. */
