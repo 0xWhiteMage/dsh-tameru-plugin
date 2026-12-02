@@ -230,6 +230,15 @@ test('while the agent is working a request is queued, then applied at the next s
     stats.pending.push({ op: 'restore', ref })
     assert.equal(drainPending(w.session, w.meter, stats).length, 0)
     assert.equal(stats.lastFailure, undefined, 'restore does not fail only because keep already shows the row in full')
+    // a compaction removing that kept row is not success: the queued write must surface its real refusal
+    const currentSeq = items().find(i => i.ref === ref)!.currentSeq
+    const nodes = [...w.session.surface.nodes]
+    const range = nodes.slice(1, nodes.indexOf(currentSeq) + 1)
+    w.session.append('user/message', { id: 'sum', role: 'user', content: [{ type: 'text', text: 'summary' }], source: { kind: 'user' } }, { surfaceOp: { op: 'replace', startSeq: range[0]!, endSeq: range.at(-1)! }, sourceEventSeqs: range })
+    stats.pending.push({ op: 'keep', ref })
+    const compacted = drainPending(w.session, w.meter, stats)
+    assert.equal(compacted.length, 1)
+    assert.match(compacted[0]!.reason, /summarised away/)
     // a queue that cannot be applied reports instead of throwing
     stats.pending.push({ op: 'unkeep', ref: 99_999 })
     const failed = drainPending(w.session, w.meter, stats)

@@ -55,7 +55,7 @@ export function drainPending(session: SessionLike, meter: MeterLike, stats: Chat
   for (const op of stats.pending.splice(0)) {
     try {
       const desired = op.op === 'unkeep' ? ['shortened'] : op.op === 'restore' ? ['restored', 'kept'] : ['kept']
-      if (listItems(session).some(item => item.ref === op.ref && desired.includes(item.state))) continue
+      if (listItems(session).some(item => item.ref === op.ref && desired.includes(item.state) && item.onSurface)) continue
       const result = applyOp(session, meter, op)
       if (!result.ok) failed.push({ op, reason: result.reason })
     } catch (error) {
