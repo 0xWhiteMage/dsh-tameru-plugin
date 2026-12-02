@@ -48,6 +48,16 @@ test('a silent worker times out, is killed, and the request fails open', async (
   assert.equal(client.status().lastError, 'timeout')
 })
 
+test('a maximum call duration is a hard cap, startup grace included', async () => {
+  const worker = fake()
+  const client = new EngineClient(() => worker.process, { timeoutMs: 1000, startupMs: 300 })
+  const started = Date.now()
+  assert.equal(await client.compress({ text: 'x', query: 'q', preset: 'precision' }, 30), undefined)
+  assert.ok(Date.now() - started < 250, `startup grace must not extend a hard cap: ${Date.now() - started}ms`)
+  assert.equal(worker.killed(), true)
+  assert.deepEqual(worker.sent.map(request => request.op), ['version'], 'the protocol probe is inside the cap too')
+})
+
 test('a worker that dies mid-request fails the request open and the next request starts a new worker', async () => {
   let starts = 0
   const first = fake()

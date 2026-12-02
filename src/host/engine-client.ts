@@ -115,19 +115,20 @@ export class EngineClient {
    * True when the worker speaks protocol 2 (engine 1.10.0 and later). Asks the worker once, and answers false when it cannot say:
    * the version 1 fields work with any worker.
    */
-  async speaksV2(): Promise<boolean> {
-    return this.speaksProtocol(2)
+  async speaksV2(maxMs?: number): Promise<boolean> {
+    return this.speaksProtocol(2, maxMs)
   }
 
   /** True when the worker speaks protocol 3 (selector queries and `plan` requests). */
-  async speaksV3(): Promise<boolean> {
-    return this.speaksProtocol(3)
+  async speaksV3(maxMs?: number): Promise<boolean> {
+    return this.speaksProtocol(3, maxMs)
   }
 
-  private async speaksProtocol(version: number): Promise<boolean> {
+  private async speaksProtocol(version: number, maxMs?: number): Promise<boolean> {
+    if (maxMs !== undefined && maxMs <= 0) return (this.version?.protocol ?? OLDEST_PROTOCOL) >= version
     if (this.version === undefined && this.probeAttempts < 3) {
       this.probeAttempts++
-      await this.probe()
+      await this.probe(maxMs)
     }
     return (this.version?.protocol ?? OLDEST_PROTOCOL) >= version
   }
@@ -139,13 +140,17 @@ export class EngineClient {
    */
   async compress(request: CompressRequest, maxMs?: number): Promise<CompressResult | undefined> {
     const wantsV2 = request.preset !== undefined || request.anchorErrors !== undefined || request.redactSecrets !== undefined || request.queryParts !== undefined || request.policy !== undefined || request.deriveSelectorQuery !== undefined
-    const protocol = request.deriveSelectorQuery !== undefined && (await this.speaksV3()) ? PROTOCOL_VERSION
-      : wantsV2 && (await this.speaksV2()) ? 2 : OLDEST_PROTOCOL
-    // a big text takes longer to read: the deadline grows with it, so a healthy worker is not killed for a large result —
-    // but a caller may cap the whole call (`maxMs`, the pass's remaining budget); at or under zero nothing is sent at all
+    // a caller may cap the WHOLE call (`maxMs`, the pass's remaining budget), protocol probe and worker startup included
     if (maxMs !== undefined && maxMs <= 0) return undefined
-    const extraMs = maxMs === undefined ? Math.ceil(request.text.length / 50) : Math.max(0, Math.min(Math.ceil(request.text.length / 50), maxMs - this.timeoutMs))
-    const reply = await this.call(id => toWire(id, request, protocol), extraMs, maxMs)
+    const started = Date.now()
+    const left = (): number | undefined => maxMs === undefined ? undefined : Math.max(0, maxMs - (Date.now() - started))
+    const protocol = request.deriveSelectorQuery !== undefined && (await this.speaksV3(left())) ? PROTOCOL_VERSION
+      : wantsV2 && (await this.speaksV2(left())) ? 2 : OLDEST_PROTOCOL
+    const remaining = left()
+    if (remaining !== undefined && remaining <= 0) return undefined
+    // a big text takes longer to read: the deadline grows with it, so a healthy worker is not killed for a large result
+    const extraMs = Math.ceil(request.text.length / 50)
+    const reply = await this.call(id => toWire(id, request, protocol), extraMs, remaining)
     const result = reply?.ok === true ? (reply.result as Record<string, unknown> | undefined) : undefined
     if (reply && reply.ok !== true) this.note(typeof reply.error === 'string' ? reply.error : 'error_reply', false)
     return result ? fromWireResult(result) : undefined
@@ -166,8 +171,8 @@ export class EngineClient {
     return result ? fromWirePlan(result) : undefined
   }
 
-  async probe(): Promise<WorkerVersion | undefined> {
-    const reply = await this.call(id => ({ id, op: 'version' }))
+  async probe(maxMs?: number): Promise<WorkerVersion | undefined> {
+    const reply = await this.call(id => ({ id, op: 'version' }), 0, maxMs)
     const result = reply?.ok === true ? (reply.result as Record<string, unknown> | undefined) : undefined
     const version = result ? fromWireVersion(result) : undefined
     if (version) {
@@ -212,7 +217,7 @@ export class EngineClient {
   }
 
   private async callNow(build: (id: number) => Record<string, unknown>, extraMs = 0, capMs?: number): Promise<Record<string, unknown> | undefined> {
-    if (this.disposed) return undefined
+    if (this.disposed || (capMs !== undefined && capMs <= 0)) return undefined
     // after repeated failures the engine rests, then is tried again: a bad minute must not switch it off until the
     // Harness restarts. The rest ends after `recoverySteps` host steps or `cooldownMs`, whichever comes first — a
     // disable lasting the whole session after transient contention is too harsh. Steps come from the host's
@@ -234,7 +239,7 @@ export class EngineClient {
         this.note('timeout', true)
         this.drop(worker)
         resolve(undefined)
-      }, Math.min(this.timeoutMs, capMs ?? this.timeoutMs) + extraMs + (fresh ? this.startupMs : 0))
+      }, Math.min(this.timeoutMs + extraMs + (fresh ? this.startupMs : 0), capMs ?? Number.POSITIVE_INFINITY))
       this.pending.set(id, { resolve, timer })
       try {
         worker.send(JSON.stringify(build(id)))

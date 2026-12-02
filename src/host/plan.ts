@@ -113,7 +113,9 @@ interface PlannedItem {
 export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
   const { session, meter, client, stockPruner: config } = pass
   if (pass.signal?.aborted) return { kind: 'skipped', reason: 'aborted' }
-  if ((await client.speaksV3?.()) !== true) return { kind: 'skipped', reason: 'engine_unavailable' }
+  const started = Date.now()
+  const remaining = () => Math.max(0, PASS_BUDGET_MS - (Date.now() - started))
+  if ((await client.speaksV3?.(remaining())) !== true) return { kind: 'skipped', reason: 'engine_unavailable' }
   const measurement = meter.measure(session, pass.header)
   if (measurement.totalTokens < pass.activationTokens) return { kind: 'skipped', reason: 'below_activation' }
   if (compactionOpen(session)) return { kind: 'skipped', reason: 'compaction_open' }
@@ -176,8 +178,6 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
   // candidates: an extract per cut item, longest first within the step's time budget; the rest stay `no_candidate` stubs
   const generation = session.surface.replaceGeneration
   const callId = (item: PlannedItem): string => item.message.toolCallId ?? item.message.source?.callId ?? ''
-  const started = Date.now()
-  const remaining = () => Math.max(0, PASS_BUDGET_MS - (Date.now() - started))
   // background extracts: the same candidates on the second worker (largest first); the fetch loop prefers what finished
   if (pass.bgClient && pass.extractCache) {
     const bg = pass.bgClient
