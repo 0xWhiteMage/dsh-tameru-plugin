@@ -80,7 +80,10 @@ export function requestHold(env: Pick<CommandEnv, 'session' | 'meter' | 'stats'>
   const done = op.op === 'keep' ? 'is now kept in full until you unkeep it' : op.op === 'restore' ? 'is back in full for the next few replies' : 'is shortened again'
   if (!env.meter) return { kind: 'error', text: 'The Harness has no token meter, so Tameru cannot change this chat.' }
   if (turnOpen(env.session) || compactionOpen(env.session)) {
-    env.stats.pending.push(op)
+    // A repeat with no different request for the same reference after it is the same write. It must not be dropped when it
+    // follows a contrasting request: Keep, Unkeep, Keep still ends kept.
+    const last = [...env.stats.pending].reverse().find(queued => queued.ref === op.ref)
+    if (last?.op !== op.op) env.stats.pending.push(op)
     return { kind: 'success', text: `Queued: reference ${op.ref} will be changed before the agent's next step, because it is working now.` }
   }
   const result = applyOp(env.session, env.meter, op)

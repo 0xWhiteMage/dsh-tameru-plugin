@@ -217,7 +217,7 @@ test('while the agent is working a request is queued, then applied at the next s
     assert.match(repeat.text, /^Queued/)
     assert.match(runCommand(`unkeep ${ref}`, { session: w.session, meter: w.meter, stats, status: () => '' }).text, /^Queued/)
     assert.match(runCommand(`keep ${ref}`, { session: w.session, meter: w.meter, stats, status: () => '' }).text, /^Queued/)
-    assert.equal(stats.pending.length, 4, 'queued requests keep their order, including repeats and changes of mind')
+    assert.equal(stats.pending.length, 3, 'a direct repeat is one write, while a repeated request after a contrasting one survives')
     // the next step boundary applies it
     const store = new WeakMap<object, ChatStats>()
     store.set(w.session, stats)
