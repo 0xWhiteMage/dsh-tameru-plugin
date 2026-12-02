@@ -105,9 +105,8 @@ test('a pin the screen now hides survives an ordinary edit in the same chat', ()
     const store = filePins(join(folder, 'tameru'))
     assert.deepEqual(store.list('chat'), [], 'the hidden pin is not shown')
     assert.ok(store.add('chat', 'Run tests before pushing').ok)
-    // The hidden pin is still on disk, and the new one is too. Visible records are ordered first, so the cap never drops a new pin; the
-    // hidden record rides after them.
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, ['Run tests before pushing', legacy])
+    // The hidden pin is still on disk in its original slot, and the genuinely new visible record is appended after it.
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, [legacy, 'Run tests before pushing'])
     assert.deepEqual(store.list('chat'), ['Run tests before pushing'], 'the hidden pin still stays out of the view')
     // Removing the visible one leaves the hidden one on disk.
     assert.ok(store.remove('chat', 1).ok)
@@ -168,7 +167,7 @@ test('a full visible list does not push inactive stored pins out of the next edi
     writeFileSync(file, JSON.stringify({ version: 1, chats: { chat: { pins: ['alpha', 'alpha', 'beta', 'gamma', hidden], updated: 1 } } }))
     const store = filePins(join(folder, 'tameru'))
     assert.ok(store.add('chat', 'delta').ok)
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, ['alpha', 'alpha', 'beta', 'gamma', 'delta', hidden])
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, ['alpha', 'alpha', 'beta', 'gamma', hidden, 'delta'])
     assert.ok(store.remove('chat', 5).ok)
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, ['alpha', 'alpha', 'beta', 'gamma', hidden])
   } finally {
@@ -187,6 +186,27 @@ test('removing a pin promotes valid overflow into the result and the next list',
     assert.ok(removed.ok)
     assert.deepEqual(removed.ok ? removed.pins : [], ['two', 'three', 'four', 'five', 'six'])
     assert.deepEqual(store.list('chat'), ['two', 'three', 'four', 'five', 'six'])
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test('overflow rows behind a refused legacy row keep promoting after each removal', () => {
+  const folder = dir()
+  try {
+    const file = join(folder, 'tameru', 'pins.json')
+    mkdirSync(join(folder, 'tameru'), { recursive: true })
+    const hidden = 'Use commit e5f73f3d1cbd97f0853d80040b8bf067be097c05 as the baseline'
+    writeFileSync(file, JSON.stringify({ version: 1, chats: { chat: { pins: ['one', 'two', 'three', 'four', 'five', hidden, 'six', 'seven'], updated: 1 } } }))
+    const store = filePins(join(folder, 'tameru'))
+
+    assert.ok(store.remove('chat', 1).ok)
+    assert.deepEqual(store.list('chat'), ['two', 'three', 'four', 'five', 'six'], 'the first overflow row promotes')
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, ['two', 'three', 'four', 'five', hidden, 'six', 'seven'])
+
+    assert.ok(store.remove('chat', 1).ok)
+    assert.deepEqual(store.list('chat'), ['three', 'four', 'five', 'six', 'seven'], 'the second overflow row still promotes')
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, ['three', 'four', 'five', hidden, 'six', 'seven'])
   } finally {
     rmSync(folder, { recursive: true, force: true })
   }

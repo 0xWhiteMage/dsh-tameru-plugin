@@ -10,6 +10,14 @@ const MAX_CHATS = 400
 
 export type PinResult = { ok: true; pins: string[] } | { ok: false; reason: string }
 
+interface PinArrangeContext {
+  all: string[]
+  visible: string[]
+  result: Extract<PinResult, { ok: true }>
+  pairedAt: number[]
+  inPlace: (omitStored?: number) => string[]
+}
+
 export interface PinStore {
   list(chat: string): string[]
   add(chat: string, text: string): PinResult
@@ -214,35 +222,32 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
   const valid = (pins: unknown): string[] => stored(pins).map(pin => cleaned(pin)).filter(pin => refusal(pin) === undefined).slice(0, MAX_PINS)
   // An edit names positions in the VISIBLE list; map each back to the stored entry it came from, so a removal removes the right record and an
   // add keeps every hidden one.
-  const change = (chat: string, apply: (pins: string[]) => PinResult): PinResult => {
+  const change = (chat: string, apply: (pins: string[]) => PinResult, arrange: (context: PinArrangeContext) => string[]): PinResult => {
     const data = load()
     if (!data) return { ok: false, reason: 'Could not save the pins: the saved ones could not be read, so they were left as they are.' }
     const all = stored(data.chats[chat]?.pins)
     const visible = valid(data.chats[chat]?.pins)
     // Which stored entries produced a visible line: walk `all` once, in order, and pair each entry whose CLEANED form equals the next visible
     // line. Entries left unpaired are the hidden ones (they clean to a line that was never shown, or are an extra duplicate).
+    const pairedAt: number[] = []
     const paired = new Set<number>()
     let cursor = 0
     for (let v = 0; v < visible.length; v++) {
       const shown = visible[v]!
       while (cursor < all.length && cleaned(all[cursor]!) !== shown) cursor++
       if (cursor < all.length) {
+        pairedAt[v] = cursor
         paired.add(cursor)
         cursor++
       }
     }
     const result = apply(visible)
     if (!result.ok) return result
-    // Which stored entries survive: the visible ones the edit kept, plus every entry NO visible line came from. The second group is decided by
-    // POSITION, not by comparing cleaned text: two different stored records can clean to the same visible line, and comparing text would then
-    // duplicate or drop them. Visible entries come first so a new pin is never dropped by the cap; hidden ones ride after them, which is what
-    // makes a successful add always reach the prompt.
-    const hiddenEntries = all.filter((_, index) => !paired.has(index))
-    // A kept visible pin is stored in its cleaned form (that is what the user sees and what the prompt shows); a hidden record is kept
-    // verbatim so nothing is lost. Keep the list rather than collapsing it to a set: a legacy file can hold duplicate visible records,
-    // and an unrelated edit must not erase one. Visible first, so the cap never drops a pin just added.
-    const keptVisibleEntries = [...result.pins]
-    const kept = [...keptVisibleEntries, ...hiddenEntries]
+    // Rewrite visible records in the stored slots they already occupied and leave every unpaired record in place. POSITION, not text,
+    // decides what is hidden or overflow: two stored records can clean to the same visible line. The cap is applied only after validation,
+    // so an inactive valid row behind a refused legacy row still promotes when a visible slot opens.
+    const inPlace = (omitStored?: number): string[] => all.flatMap((entry, index) => index === omitStored ? [] : [paired.has(index) ? cleaned(entry) : entry])
+    const kept = arrange({ all, visible, result, pairedAt, inPlace })
     // The result must describe what `list` will return. Recompute it from every surviving record so a valid
     // overflow row moves into a slot opened by the edit instead of being left out of the reply.
     const visibleKept = valid(kept)
@@ -253,9 +258,15 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
   }
   return {
     list: chat => valid(read().chats[chat]?.pins),
-    add: (chat, text) => change(chat, pins => addTo(pins, text)),
-    remove: (chat, position) => change(chat, pins => removeFrom(pins, position)),
-    restore: (chat, text, position) => change(chat, pins => restoreTo(pins, text, position)),
+    add: (chat, text) => change(chat, pins => addTo(pins, text), ({ result, inPlace }) => [...inPlace(), result.pins[result.pins.length - 1]!]),
+    remove: (chat, position) => change(chat, pins => removeFrom(pins, position), ({ pairedAt, inPlace }) => inPlace(pairedAt[position - 1])),
+    restore: (chat, text, position) => change(chat, pins => restoreTo(pins, text, position), ({ visible, result, pairedAt, inPlace }) => {
+      const base = inPlace()
+      const restored = result.pins[position - 1]!
+      const at = position <= visible.length ? pairedAt[position - 1] : visible.length === 0 ? 0 : pairedAt[visible.length - 1]! + 1
+      const insertAt = at === undefined ? base.length : at
+      return [...base.slice(0, insertAt), restored, ...base.slice(insertAt)]
+    }),
     purge: () => write({ version: 1, chats: Object.create(null) }),
   }
 }
