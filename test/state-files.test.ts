@@ -14,16 +14,12 @@ const icacls = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls
 const mode = (path: string): number => statSync(path).mode & 0o777
 
 test('a same-named account in another Windows domain is not this user', () => {
-  const before = process.env.USERDOMAIN
-  process.env.USERDOMAIN = 'CORP'
-  try {
-    assert.equal(isKeptPrincipal('CORP\\alice', 'alice', new Set()), true)
-    assert.equal(isKeptPrincipal('OTHER\\alice', 'alice', new Set()), false)
-    assert.equal(isKeptPrincipal('alice', 'alice', new Set()), true)
-  } finally {
-    if (before === undefined) delete process.env.USERDOMAIN
-    else process.env.USERDOMAIN = before
-  }
+  const identity = { sid: 'S-1-5-21-1000', name: 'CORP\\alice' }
+  assert.equal(isKeptPrincipal('CORP\\alice', identity, new Set()), true)
+  assert.equal(isKeptPrincipal('S-1-5-21-1000', identity, new Set()), true)
+  assert.equal(isKeptPrincipal('OTHER\\alice', identity, new Set()), false)
+  assert.equal(isKeptPrincipal('alice', identity, new Set()), false)
+  assert.equal(isKeptPrincipal('alice', { name: 'alice' }, new Set()), true)
 })
 
 test('pins and settings are written readable by their owner only, in a folder only the owner can open', { skip: !posix && 'POSIX modes only' }, () => {
