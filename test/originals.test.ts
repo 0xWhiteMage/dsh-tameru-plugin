@@ -213,6 +213,9 @@ test('while the agent is working a request is queued, then applied at the next s
     assert.match(reply.text, /^Queued/)
     assert.equal(w.session.seq, seq, 'nothing was written while the agent was working')
     assert.equal(stats.pending.length, 1)
+    const repeat = runCommand(`keep ${ref}`, { session: w.session, meter: w.meter, stats, status: () => '' })
+    assert.match(repeat.text, /^Queued/)
+    assert.equal(stats.pending.length, 1, 'a repeated identical request stays one queued write')
     // the next step boundary applies it
     const store = new WeakMap<object, ChatStats>()
     store.set(w.session, stats)

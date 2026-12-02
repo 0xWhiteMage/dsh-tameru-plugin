@@ -78,7 +78,9 @@ export function requestHold(env: Pick<CommandEnv, 'session' | 'meter' | 'stats'>
   const done = op.op === 'keep' ? 'is now kept in full until you unkeep it' : op.op === 'restore' ? 'is back in full for the next few replies' : 'is shortened again'
   if (!env.meter) return { kind: 'error', text: 'The Harness has no token meter, so Tameru cannot change this chat.' }
   if (turnOpen(env.session) || compactionOpen(env.session)) {
-    env.stats.pending.push(op)
+    // The same click or command can arrive twice while a turn is open. Applying both would make the second fail after the
+    // first succeeded, so the queue holds one identical request.
+    if (!env.stats.pending.some(queued => queued.ref === op.ref && queued.op === op.op)) env.stats.pending.push(op)
     return { kind: 'success', text: `Queued: reference ${op.ref} will be changed before the agent's next step, because it is working now.` }
   }
   const result = applyOp(env.session, env.meter, op)
