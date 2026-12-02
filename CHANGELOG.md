@@ -4,7 +4,7 @@
 
 ### Changed
 - **Harness compatibility now admits exactly `0.2.2-rc.5` or `0.2.3-alpha.2`.** rc.5 remains the primary stable pin; the alpha admission follows a live real-web-Harness check on a throwaway home (plugin enabled, 36 px bar with no overflow, `/tameru` and the real worker live, gauge fields populated, pins/settings routes working, clean session-page console). The README's bar images are now packed too, fixing the plugin detail page's missing-image request.
-- **The vendored engine tracks the current 1.10.0-line source at `6ea331c`.** Since the `v0.1.0` tag (`d37fd43`, the engine release commit) the copy has picked up post-release pin/ANSI alignment fixes, huge-input sampling hardening and dense-log performance work. `VENDORED_FROM` records the exact commit; the engine still reports version `1.10.0`.
+- **The vendored engine tracks the current 1.10.0-line source at `5574134`.** Since `be2033e` the copy picks up merged upstream fixes for malformed hexadecimal arrays, scalar JSON and report probes, nested YAML/settings restoration, stale-scan and probe bounds, and supersession scope handling. `VENDORED_FROM` records the exact commit; the engine still reports version `1.10.0`.
 - **CI now exercises the pinned Harness on pushes and pull requests**, downloads the private Harness artifact with `gh release download`, names the asset after the pin it expects, and cancels superseded pull-request runs.
 
 ### Fixed
