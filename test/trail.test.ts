@@ -37,6 +37,7 @@ test('commands carrying explicit password flags are redacted before they are bou
     ['openssl', 'openssl enc -pass pass:hunter22 file'],
     ['openssl-in', 'openssl enc -passin pass:hunter22 file'],
     ['docker', 'docker login -p hunter22 registry.example'],
+    ['docker-equals', 'docker login --password=hunter22 registry.example'],
     ['windows', 'C\\\\Tools\\\\sshpass.exe -p hunter22 ssh host'],
     ['hidden', 'sshpass\u200b -p hunter22 ssh host'],
     ['spaced', `sshpass -p${' '.repeat(5000)} hunter22 ssh host`],

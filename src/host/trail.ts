@@ -21,7 +21,8 @@ const SHORT_PASSWORD = /(?:^|[\s\"'])-p\s*\S/
 const ZIP_PASSWORD = /(?:^|[\s\"'])-P\s*\S/
 
 /** True when a command line carries a password in an explicit tool flag. Detection is deliberately conservative: a rare look-alike is
- * redacted rather than a credential copied forward. Only a bounded prefix is scanned; the visible entry itself is capped separately. */
+ * redacted rather than a credential copied forward. Only a bounded prefix is scanned; the visible entry is capped much earlier, so a flag
+ * beyond the scan window could not have been shown anyway. */
 function passwordFlagIn(line: string): boolean {
   const lower = line.toLowerCase()
   if (/\bsshpass(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
