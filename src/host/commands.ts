@@ -54,8 +54,8 @@ export function drainPending(session: SessionLike, meter: MeterLike, stats: Chat
   if (stats.pending.length === 0 || compactionOpen(session)) return failed
   for (const op of stats.pending.splice(0)) {
     try {
-      const desired = op.op === 'unkeep' ? 'shortened' : op.op === 'restore' ? 'restored' : 'kept'
-      if (listItems(session).some(item => item.ref === op.ref && item.state === desired)) continue
+      const desired = op.op === 'unkeep' ? ['shortened'] : op.op === 'restore' ? ['restored', 'kept'] : ['kept']
+      if (listItems(session).some(item => item.ref === op.ref && desired.includes(item.state))) continue
       const result = applyOp(session, meter, op)
       if (!result.ok) failed.push({ op, reason: result.reason })
     } catch (error) {

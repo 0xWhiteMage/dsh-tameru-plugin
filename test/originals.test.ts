@@ -226,6 +226,10 @@ test('while the agent is working a request is queued, then applied at the next s
     assert.equal(items().find(i => i.ref === ref)!.state, 'kept')
     assert.equal(stats.pending.length, 0)
     assert.equal(stats.lastFailure, undefined, 'a repeat already in its requested state is not a failure')
+    // restore after keep is already satisfied: a kept row is shown in full
+    stats.pending.push({ op: 'restore', ref })
+    assert.equal(drainPending(w.session, w.meter, stats).length, 0)
+    assert.equal(stats.lastFailure, undefined, 'restore does not fail only because keep already shows the row in full')
     // a queue that cannot be applied reports instead of throwing
     stats.pending.push({ op: 'unkeep', ref: 99_999 })
     const failed = drainPending(w.session, w.meter, stats)
