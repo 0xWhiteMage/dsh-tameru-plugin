@@ -59,18 +59,21 @@ function windowsAclTool(): string | undefined {
 /**
  * Is this principal one of the three we keep — this user, SYSTEM, or the BUILT-IN Administrators group?
  *
- * Matching is EXACT for the two groups, never by a `\system`/`\administrators` suffix: a domain's own `Administrators` group would
- * otherwise match, and its members would keep access to private state. A localized Windows prints a translated name, so the group is
- * matched by the SID `icacls` resolved, which the caller passes in (`SYSTEM_SIDS`, `ADMIN_SIDS`); a name match is the fallback when no SID
- * list is available.
+ * Matching is EXACT for the two groups and for the user. A domain's own `Administrators` group, or another domain's account with the
+ * same username, is not this user and must not keep access to private state. A localized Windows prints translated group names, so the
+ * groups are matched by SID when one is printed; exact names remain the fallback for the forms `icacls` prints.
  */
-function isKeptPrincipal(principal: string, user: string | undefined, groupSids: Set<string>): boolean {
+export function isKeptPrincipal(principal: string, user: string | undefined, groupSids: Set<string>): boolean {
   const lower = principal.toLowerCase()
   // A principal printed as a raw SID (`S-1-5-…`): keep it only when it is one of the two groups' SIDs.
   if (/^s-1-5-/i.test(lower)) return groupSids.has(lower)
   if (lower === 'nt authority\\system' || lower === 'system') return true
   if (lower === 'builtin\\administrators' || lower === 'administrators') return true
-  return user !== undefined && lower === user.toLowerCase() || (user !== undefined && lower.endsWith(`\\${user.toLowerCase()}`))
+  if (user === undefined) return false
+  const exactUser = user.toLowerCase()
+  const domain = process.env.USERDOMAIN?.trim().toLowerCase()
+  const exactDomainUser = domain ? `${domain}\\${exactUser}` : undefined
+  return lower === exactUser || lower === exactDomainUser
 }
 
 /**
