@@ -409,7 +409,8 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
   const lookup = entries.map(({ seq, message }) => ({ seq, message }))
   const tokensOf = new Map(measurement.nodes.map(node => [node.seq, node.heuristicTokens]))
 
-  const v2 = (await client.speaksV2?.()) === true
+  const deadline = Date.now() + PASS_BUDGET_MS
+  const v2 = (await client.speaksV2?.(Math.max(0, deadline - Date.now()))) === true
   const note = (reason: string): void => {
     if (pass.reasons) pass.reasons[reason] = (pass.reasons[reason] ?? 0) + 1
   }
@@ -444,7 +445,6 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
     }
   }
   // One at a time, within a time budget: a step boundary must not wait long, and what is not reached now is reached at a later step.
-  const deadline = Date.now() + PASS_BUDGET_MS
   // two failures to answer stop a result being tried again, so one hard result cannot stall every step; an answer clears them
   const strike = (key: string): void => {
     const failedOnce = `${key}#failed`
