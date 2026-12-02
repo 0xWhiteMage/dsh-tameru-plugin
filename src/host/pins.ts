@@ -10,10 +10,20 @@ const MAX_CHATS = 400
 
 export type PinResult = { ok: true; pins: string[] } | { ok: false; reason: string }
 
+interface PinArrangeContext {
+  all: string[]
+  visible: string[]
+  result: Extract<PinResult, { ok: true }>
+  pairedAt: number[]
+  inPlace: (omitStored?: number) => string[]
+}
+
 export interface PinStore {
   list(chat: string): string[]
   add(chat: string, text: string): PinResult
   remove(chat: string, position: number): PinResult
+  /** Put back a removed visible pin at its old position, even when an overflow pin has since filled the last visible slot. */
+  restore(chat: string, text: string, position: number): PinResult
   /** Forget every chat's pins (the `purge` command). Returns an error message, or `undefined` on success. */
   purge(): string | undefined
 }
@@ -121,6 +131,19 @@ function removeFrom(pins: string[], position: number): PinResult {
   return { ok: true, pins: pins.filter((_, index) => index !== position - 1) }
 }
 
+function restoreTo(pins: string[], raw: string, position: number): PinResult {
+  // A restore is not an ordinary add: overflow may have filled the last visible slot, and a legacy duplicate must come back exactly.
+  // The credential/hidden checks still apply because the text arrives from the caller; the count, duplicate and total-size gates do not.
+  const text = clean(raw)
+  const refused = hasHidden(raw) ? HIDDEN_REFUSAL : refusal(text)
+  if (refused) return { ok: false, reason: refused }
+  if (!Number.isInteger(position) || position < 1 || position > Math.min(pins.length + 1, MAX_PINS)) {
+    return { ok: false, reason: `Choose a position from 1 to ${Math.min(pins.length + 1, MAX_PINS)}.` }
+  }
+  const at = position - 1
+  return { ok: true, pins: [...pins.slice(0, at), text, ...pins.slice(at)] }
+}
+
 export function memoryPins(): PinStore {
   const chats = new Map<string, string[]>()
   return {
@@ -134,6 +157,11 @@ export function memoryPins(): PinStore {
       const result = removeFrom(chats.get(chat) ?? [], position)
       if (result.ok) chats.set(chat, result.pins)
       return result
+    },
+    restore(chat, text, position) {
+      const result = restoreTo(chats.get(chat) ?? [], text, position)
+      if (result.ok) chats.set(chat, result.pins.slice(0, MAX_PINS))
+      return result.ok ? { ok: true, pins: result.pins.slice(0, MAX_PINS) } : result
     },
     purge: () => {
       chats.clear()
@@ -184,45 +212,45 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
   // The stored text of each chat, as written to disk: cleaning and filtering happen on the way OUT, never on the way back in, so a pin the
   // current screen hides is not erased by an ordinary edit in that chat. `valid` produces the visible list (what the prompt and the panel
   // show); `stored` is what the file holds.
-  const stored = (pins: unknown): string[] => (Array.isArray(pins) ? pins.filter((pin): pin is string => typeof pin === 'string').slice(0, MAX_PINS) : [])
+  // Keep every stored record, including inactive overflow and hidden legacy rows. The visible cap is applied after validation;
+  // truncating here would make a full visible list push those inactive rows out of the next edit and erase them.
+  const stored = (pins: unknown): string[] => (Array.isArray(pins) ? pins.filter((pin): pin is string => typeof pin === 'string') : [])
   // A saved pin is cleaned the way a new one is: control characters fold to a SPACE first, and only then are the invisible ones stripped.
   // Doing it the other way round deleted a C1 line break before `clean` could replace it with a space, so `Do not<U+0085>run tests` came back
   // as `Do notrun tests` — words joined, and a pin that then matched a credential shape disappeared from the list.
   const cleaned = (pin: string): string => clean(withoutHidden(pin.replace(/[\u0080-\u009f]+/g, ' ')))
-  const valid = (pins: unknown): string[] => stored(pins).map(pin => cleaned(pin)).filter(pin => refusal(pin) === undefined)
+  const valid = (pins: unknown): string[] => stored(pins).map(pin => cleaned(pin)).filter(pin => refusal(pin) === undefined).slice(0, MAX_PINS)
   // An edit names positions in the VISIBLE list; map each back to the stored entry it came from, so a removal removes the right record and an
   // add keeps every hidden one.
-  const change = (chat: string, apply: (pins: string[]) => PinResult): PinResult => {
+  const change = (chat: string, apply: (pins: string[]) => PinResult, arrange: (context: PinArrangeContext) => string[]): PinResult => {
     const data = load()
     if (!data) return { ok: false, reason: 'Could not save the pins: the saved ones could not be read, so they were left as they are.' }
     const all = stored(data.chats[chat]?.pins)
     const visible = valid(data.chats[chat]?.pins)
     // Which stored entries produced a visible line: walk `all` once, in order, and pair each entry whose CLEANED form equals the next visible
     // line. Entries left unpaired are the hidden ones (they clean to a line that was never shown, or are an extra duplicate).
+    const pairedAt: number[] = []
     const paired = new Set<number>()
     let cursor = 0
     for (let v = 0; v < visible.length; v++) {
       const shown = visible[v]!
       while (cursor < all.length && cleaned(all[cursor]!) !== shown) cursor++
       if (cursor < all.length) {
+        pairedAt[v] = cursor
         paired.add(cursor)
         cursor++
       }
     }
     const result = apply(visible)
     if (!result.ok) return result
-    // Which stored entries survive: the visible ones the edit kept, plus every entry NO visible line came from. The second group is decided by
-    // POSITION, not by comparing cleaned text: two different stored records can clean to the same visible line, and comparing text would then
-    // duplicate or drop them. Visible entries come first so a new pin is never dropped by the cap; hidden ones ride after them, which is what
-    // makes a successful add always reach the prompt.
-    const keptVisible = new Set(result.pins)
-    const hiddenEntries = all.filter((_, index) => !paired.has(index))
-    // A kept visible pin is stored in its cleaned form (that is what the user sees and what the prompt shows); a hidden record is kept
-    // verbatim so nothing is lost. Visible first, so the cap never drops a pin just added.
-    const keptVisibleEntries = [...keptVisible]
-    const kept = [...keptVisibleEntries, ...hiddenEntries]
-    // The result must describe what `list` will return: the visible entries kept, in order.
-    const visibleKept = keptVisibleEntries
+    // Rewrite visible records in the stored slots they already occupied and leave every unpaired record in place. POSITION, not text,
+    // decides what is hidden or overflow: two stored records can clean to the same visible line. The cap is applied only after validation,
+    // so an inactive valid row behind a refused legacy row still promotes when a visible slot opens.
+    const inPlace = (omitStored?: number): string[] => all.flatMap((entry, index) => index === omitStored ? [] : [paired.has(index) ? cleaned(entry) : entry])
+    const kept = arrange({ all, visible, result, pairedAt, inPlace })
+    // The result must describe what `list` will return. Recompute it from every surviving record so a valid
+    // overflow row moves into a slot opened by the edit instead of being left out of the reply.
+    const visibleKept = valid(kept)
     if (kept.length === 0) delete data.chats[chat]
     else data.chats[chat] = { pins: kept, updated: now() }
     const failure = write(data)
@@ -230,8 +258,15 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
   }
   return {
     list: chat => valid(read().chats[chat]?.pins),
-    add: (chat, text) => change(chat, pins => addTo(pins, text)),
-    remove: (chat, position) => change(chat, pins => removeFrom(pins, position)),
+    add: (chat, text) => change(chat, pins => addTo(pins, text), ({ result, inPlace }) => [...inPlace(), result.pins[result.pins.length - 1]!]),
+    remove: (chat, position) => change(chat, pins => removeFrom(pins, position), ({ pairedAt, inPlace }) => inPlace(pairedAt[position - 1])),
+    restore: (chat, text, position) => change(chat, pins => restoreTo(pins, text, position), ({ visible, result, pairedAt, inPlace }) => {
+      const base = inPlace()
+      const restored = result.pins[position - 1]!
+      const at = position <= visible.length ? pairedAt[position - 1] : visible.length === 0 ? 0 : pairedAt[visible.length - 1]! + 1
+      const insertAt = at === undefined ? base.length : at
+      return [...base.slice(0, insertAt), restored, ...base.slice(insertAt)]
+    }),
     purge: () => write({ version: 1, chats: Object.create(null) }),
   }
 }
