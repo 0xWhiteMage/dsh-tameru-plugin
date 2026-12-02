@@ -215,7 +215,9 @@ test('while the agent is working a request is queued, then applied at the next s
     assert.equal(stats.pending.length, 1)
     const repeat = runCommand(`keep ${ref}`, { session: w.session, meter: w.meter, stats, status: () => '' })
     assert.match(repeat.text, /^Queued/)
-    assert.equal(stats.pending.length, 1, 'a repeated identical request stays one queued write')
+    assert.match(runCommand(`unkeep ${ref}`, { session: w.session, meter: w.meter, stats, status: () => '' }).text, /^Queued/)
+    assert.match(runCommand(`keep ${ref}`, { session: w.session, meter: w.meter, stats, status: () => '' }).text, /^Queued/)
+    assert.equal(stats.pending.length, 4, 'queued requests keep their order, including repeats and changes of mind')
     // the next step boundary applies it
     const store = new WeakMap<object, ChatStats>()
     store.set(w.session, stats)
@@ -223,6 +225,7 @@ test('while the agent is working a request is queued, then applied at the next s
     await onPreStep(deps, { session: w.session } as unknown as StepAgent)
     assert.equal(items().find(i => i.ref === ref)!.state, 'kept')
     assert.equal(stats.pending.length, 0)
+    assert.equal(stats.lastFailure, undefined, 'a repeat already in its requested state is not a failure')
     // a queue that cannot be applied reports instead of throwing
     stats.pending.push({ op: 'unkeep', ref: 99_999 })
     const failed = drainPending(w.session, w.meter, stats)
