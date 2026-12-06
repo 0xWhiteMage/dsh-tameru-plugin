@@ -4,3 +4,6 @@ vendor/run_worker.py text eol=lf
 
 # The committed copy of the engine price profiles is pinned by sha256: keep it byte for byte.
 docs/results/prices-2026-11-19.json -text
+
+# Git hooks run under POSIX sh on every host: keep them LF.
+scripts/git-hooks/** text eol=lf
