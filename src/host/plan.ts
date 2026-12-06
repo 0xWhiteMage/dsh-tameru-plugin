@@ -11,6 +11,7 @@ import {
   ENGINE_PRESET,
   PASS_BUDGET_MS,
   PRECOMPUTE_MAX,
+  rememberExtract,
   REDACT_SECRETS,
   TOO_LARGE_CHARS,
   appendPricedReplacement,
@@ -189,7 +190,7 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
       if (text === undefined || codePointLength(text) > TOO_LARGE_CHARS || alreadyShortened(text) || hasSpillNotice(text)) continue
       if (item.message.isError === true || item.message.source?.name === READ_TOOL) continue
       if (pass.extractCache.has(key) || pass.declined?.has(key)) continue
-      pass.extractCache.set(key, bg.compress({
+      rememberExtract(pass.extractCache, key, bg.compress({
         text,
         query: buildQuery(lookup, item.index, callId(item)),
         preset: ENGINE_PRESET,
