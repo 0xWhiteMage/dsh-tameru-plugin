@@ -112,6 +112,19 @@ export function restoredHeader(ref: number): string {
   return `${RESTORED_PREFIX}at the user's request; reference ${ref}]\n`
 }
 
+const ITEM_CHARS = new WeakMap<object, { original?: number; shown?: number }>()
+
+/** Count an immutable session event's text once across panel refreshes. */
+function eventChars(event: object, slot: 'original' | 'shown', text: string): number {
+  const cached = ITEM_CHARS.get(event) ?? {}
+  const hit = cached[slot]
+  if (hit !== undefined) return hit
+  const count = codePointLength(text)
+  cached[slot] = count
+  ITEM_CHARS.set(event, cached)
+  return count
+}
+
 /** Every result Tameru has shortened, restored or kept in this chat, latest state per original, oldest first. */
 export function listItems(session: SessionLike): Item[] {
   const latest = new Map<number, Item>()
@@ -137,8 +150,8 @@ export function listItems(session: SessionLike): Item[] {
       state,
       toolName: safeLine(typeof message.source?.name === 'string' ? message.source.name : '', 60),
       label: callLabel(session, ref, original?.data.message?.toolCallId ?? original?.data.message?.source?.callId),
-      originalChars: codePointLength(originalText),
-      shownChars: codePointLength(text),
+      originalChars: eventChars(original, 'original', originalText),
+      shownChars: eventChars(event, 'shown', text),
       onSurface: surface.has(seq),
       cutByHarness: isStockCut(session, seq),
       ...(sourcesOf(session, tameruNodeOf(session, seq))?.[1] !== undefined ? { previousSeq: sourcesOf(session, tameruNodeOf(session, seq))![1]! } : {}),

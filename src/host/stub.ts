@@ -24,7 +24,17 @@ interface Block {
 }
 
 /** Count Unicode code points without splitting surrogate pairs (the stock pruner's `codePointLength`). Keep semantically identical to `pinChars` in `src/client/model.ts`. */
-export const codePointLength = (text: string): number => Array.from(text).length
+export const codePointLength = (text: string): number => {
+  let count = 0
+  let index = 0
+  while (index < text.length) {
+    const lead = text.charCodeAt(index)
+    const trail = index + 1 < text.length ? text.charCodeAt(index + 1) : 0
+    index += (lead & 0xfc00) === 0xd800 && (trail & 0xfc00) === 0xdc00 ? 2 : 1
+    count++
+  }
+  return count
+}
 
 /** Total Unicode code points across text blocks; non-text blocks cost zero (the stock pruner's `measureContent`). */
 export function measureContent(blocks: readonly Block[]): number {
