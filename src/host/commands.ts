@@ -54,6 +54,8 @@ export function drainPending(session: SessionLike, meter: MeterLike, stats: Chat
   if (stats.pending.length === 0 || compactionOpen(session)) return failed
   for (const op of stats.pending.splice(0)) {
     try {
+      const desired = op.op === 'unkeep' ? ['shortened'] : op.op === 'restore' ? ['restored', 'kept'] : ['kept']
+      if (listItems(session).some(item => item.ref === op.ref && desired.includes(item.state) && item.onSurface)) continue
       const result = applyOp(session, meter, op)
       if (!result.ok) failed.push({ op, reason: result.reason })
     } catch (error) {
@@ -78,7 +80,10 @@ export function requestHold(env: Pick<CommandEnv, 'session' | 'meter' | 'stats'>
   const done = op.op === 'keep' ? 'is now kept in full until you unkeep it' : op.op === 'restore' ? 'is back in full for the next few replies' : 'is shortened again'
   if (!env.meter) return { kind: 'error', text: 'The Harness has no token meter, so Tameru cannot change this chat.' }
   if (turnOpen(env.session) || compactionOpen(env.session)) {
-    env.stats.pending.push(op)
+    // A repeat with no different request for the same reference after it is the same write. It must not be dropped when it
+    // follows a contrasting request: Keep, Unkeep, Keep still ends kept.
+    const last = [...env.stats.pending].reverse().find(queued => queued.ref === op.ref)
+    if (last?.op !== op.op) env.stats.pending.push(op)
     return { kind: 'success', text: `Queued: reference ${op.ref} will be changed before the agent's next step, because it is working now.` }
   }
   const result = applyOp(env.session, env.meter, op)
