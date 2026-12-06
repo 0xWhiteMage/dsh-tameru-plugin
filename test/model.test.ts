@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
+import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinChars, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
 
 const state = (extra: Record<string, unknown> = {}) => ({
   live: true,
@@ -12,6 +12,11 @@ const state = (extra: Record<string, unknown> = {}) => ({
   items: [],
   gauge: { tokens: 50_000, contextWindow: 128_000, stockTrigger: 100_000, startsAt: 75_000 },
   ...extra,
+})
+
+test('pin input limits count astral characters whole', () => {
+  assert.equal(pinChars('😀'.repeat(300)), 300)
+  assert.equal(pinChars('ab😀c'), 4)
 })
 
 test('sizes are whole K: under a thousand is <1K, a thousand to 999,999 is whole K, then whole M', () => {

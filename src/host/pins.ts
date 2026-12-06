@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { hasHidden, withoutHidden } from './messages.ts'
 import { readPrivate, writePrivate } from './state-file.ts'
+import { codePointLength } from './stub.ts'
 
 /** Lines the user pins stay in the system prompt, which no summary replaces, so they survive every compaction word for word. */
 export const MAX_PINS = 5
@@ -33,6 +34,15 @@ export interface PinStore {
  * assignments people write, and the generic high-entropy tokens; it cannot catch every secret. Each shape is written to stay narrow enough
  * that ordinary instructions still pass ("the token limit is 8000 per request", "Generate a passphrase: six random words").
  */
+// A cloud/service credential written as an assignment, where the keyword can be joined to another word: `secretKey=`, `apiToken=`,
+// `ACCESS_TOKEN=`. The `\b` of the old shape failed inside such a word, so the keyword list names the joined forms explicitly AND is
+// anchored to a whole identifier: `designToken=colors.brand.primary` is a UI setting, not a credential. The keyword list also covers a
+// service prefix (`DB_PASSWORD`, `AWS_SECRET_KEY`). The value must look like a credential, not like advice: an unquoted value is one word
+// (no spaces) with a digit or a separator, or a single 8+ character word that ENDS the line or is followed by a full stop and then the end —
+// so `password = hunter22` and `passphrase = correcthorsebattery` are refused, while "Generate a passphrase: preferably, use six random
+// words." (prose continues after the comma) passes.
+const CREDENTIAL_ASSIGNMENT_SHAPE = /(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)\s*[:=]\s*(?!\d+\s*-?\s*(?:characters|character|chars|char)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$))))/i
+
 const SECRET_SHAPES: RegExp[] = [
   // Vendor prefixes. `sk-` needs a hyphen; Stripe's live/test keys use an underscore (`sk_live_`, `sk_test_`).
   /\bsk[-_](?:live_|test_)?[A-Za-z0-9_-]{16,}/, // OpenAI/Anthropic/Stripe
@@ -46,14 +56,6 @@ const SECRET_SHAPES: RegExp[] = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, // JWTs
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/i, // PEM header, any label case
   /\bssh-(?:rsa|dss|ed25519|ecdsa)\s+AAAA[A-Za-z0-9+/]{20,}/, // OpenSSH public key
-  // A cloud/service credential written as an assignment, where the keyword can be joined to another word: `secretKey=`, `apiToken=`,
-  // `ACCESS_TOKEN=`. The `\b` of the old shape failed inside such a word, so the keyword list names the joined forms explicitly AND is
-  // anchored to a whole identifier: `designToken=colors.brand.primary` is a UI setting, not a credential. The keyword list also covers a
-  // service prefix (`DB_PASSWORD`, `AWS_SECRET_KEY`). The value must look like a credential, not like advice: an unquoted value is one word
-  // (no spaces) with a digit or a separator, or a single 8+ character word that ENDS the line or is followed by a full stop and then the end —
-  // so `password = hunter22` and `passphrase = correcthorsebattery` are refused, while "Generate a passphrase: preferably, use six random
-  // words." (prose continues after the comma) passes.
-  /(?<![\w-])(?:(?:[a-z0-9]+[_-])?(?:password|passwd|passphrase|secret|token|secret[_-]?key)|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))/i,
   // An HTTP auth header: `Authorization: Bearer …`, `Authorization: Basic …`.
   /\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S{8,}/i,
   // A URL with a password in it: `postgres://user:pass@host/db`, `https://key:secret@…`.
@@ -68,9 +70,21 @@ const SECRET_SHAPES: RegExp[] = [
   // glued to a path is deliberately ambiguous and left out rather than misusing ordinary capitalized paths.
   /\b[0-9a-f]{32,}\b/i,
   /(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?![A-Za-z0-9+/]*(?:-[A-Za-z0-9]+)*\/[a-z]{2,})(?:[A-Za-z0-9+/]{24,}(?![\w/+=])|[A-Za-z0-9+/]{24,}={1,2}(?![\w+=]))/,
+  CREDENTIAL_ASSIGNMENT_SHAPE,
 ]
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
+const MULTIWORD_PASSPHRASE_ASSIGNMENT = /^\s*(?:password|passwd|passphrase)\s*[:=]\s*(\S+(?:\s+\S+)+?)\s*[.!?]?\s*$/i
+const LENGTH_UNIT = String.raw`\d+\s*-?\s*(?:characters|character|chars|char)\b`
+const POLICY_PREFIX = String.raw`(?:(?:use|choose|prefer|requires?|required|must|should|be|is)\s+)*`
+const POLICY_COMPARATOR = String.raw`(?:at\s+least|at\s+most|(?:at\s+)?(?:a\s+)?(?:minimum|maximum)(?:\s+of)?|no\s+more\s+than|no\s+fewer\s+than)\s+`
+const POLICY_SUFFIX = String.raw`(?:(?:\s*,\s*|\s+)(?:minimum|min|maximum|max|or|more|fewer|with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*`
+// Exact length-policy prose only: a comparator/minimum/maximum must constrain the numeric length. A bare number plus
+// "characters" can itself be a compact credential-shaped passphrase, so it is not enough for the exemption.
+const PASSWORD_LENGTH_POLICY_VALUE = new RegExp(
+  '^' + POLICY_PREFIX + '(?:' + POLICY_COMPARATOR + LENGTH_UNIT + '|' + String.raw`(?:an?\s+)?` + LENGTH_UNIT + String.raw`\s+(?:minimum|min|maximum|max|or\s+more|or\s+fewer)\b` + ')' + POLICY_SUFFIX + String.raw`\s*[.!?]?\s*$`,
+  'i',
+)
 
 /**
  * Passphrases are often ordinary words, so the unquoted form needs length or credential-looking characters; quoted multi-word values are
@@ -78,6 +92,15 @@ const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|
  * comma — "Generate a passphrase: preferably, use six random words." — stays pinnable, while an isolated
  * `passphrase = correcthorsebattery` is refused.
  */
+function multiwordPassphraseAssignment(text: string): boolean {
+  return MULTIWORD_PASSPHRASE_ASSIGNMENT.test(text)
+}
+
+function exactPasswordLengthPolicy(text: string): boolean {
+  const match = MULTIWORD_PASSPHRASE_ASSIGNMENT.exec(text)
+  return match !== null && PASSWORD_LENGTH_POLICY_VALUE.test(match[1] ?? '')
+}
+
 function passphraseAssignment(text: string): boolean {
   for (const match of text.matchAll(PASSPHRASE_ASSIGNMENT)) {
     const raw = match[1]
@@ -101,8 +124,11 @@ export const HIDDEN_REFUSAL = 'That line holds invisible characters (such as bid
 export function refusal(text: string): string | undefined {
   if (text.trim().length === 0) return 'There is nothing to pin.'
   if (hasHidden(text)) return HIDDEN_REFUSAL
-  if (text.length > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${text.length}).`
-  if (SECRET_SHAPES.some(shape => shape.test(text)) || passphraseAssignment(text)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
+  const chars = codePointLength(text)
+  if (chars > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${chars}).`
+  const independentCredential = SECRET_SHAPES.some(shape => shape !== CREDENTIAL_ASSIGNMENT_SHAPE && shape.test(text))
+  const assignmentCredential = CREDENTIAL_ASSIGNMENT_SHAPE.test(text) || passphraseAssignment(text) || multiwordPassphraseAssignment(text)
+  if (independentCredential || (!exactPasswordLengthPolicy(text) && assignmentCredential)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
   return undefined
 }
 
@@ -121,7 +147,7 @@ function addTo(pins: string[], raw: string): PinResult {
   if (refused) return { ok: false, reason: refused }
   if (pins.length >= MAX_PINS) return { ok: false, reason: `You already have ${MAX_PINS} pins; /tameru unpin N removes one.` }
   if (pins.includes(text)) return { ok: false, reason: 'That line is already pinned.' }
-  if (pins.reduce((sum, pin) => sum + pin.length, text.length) > MAX_PIN_TOTAL_CHARS) return { ok: false, reason: `Pins together can be at most ${MAX_PIN_TOTAL_CHARS} characters.` }
+  if (pins.reduce((sum, pin) => sum + codePointLength(pin), codePointLength(text)) > MAX_PIN_TOTAL_CHARS) return { ok: false, reason: `Pins together can be at most ${MAX_PIN_TOTAL_CHARS} characters.` }
   return { ok: true, pins: [...pins, text] }
 }
 
