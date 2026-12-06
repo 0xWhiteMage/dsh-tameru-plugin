@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinsOf, readTab, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
+import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
 
 const state = (extra: Record<string, unknown> = {}) => ({
   live: true,
@@ -38,9 +38,9 @@ test('a row\'s size cells show before and after, and a held row shows only what 
 test('Off, Less, Normal and More map to the settings and back; anything else is custom; Off is just shortening off; nothing is guessed', () => {
   assert.deepEqual(STRENGTHS.map(s => s.id), ['off', 'less', 'normal', 'more'])
   assert.deepEqual(strengthPatch('off'), { shorten: false })
-  assert.deepEqual(strengthPatch('less'), { shorten: true, minConfidence: 0.85 })
-  assert.deepEqual(strengthPatch('normal'), { shorten: true, minConfidence: 0.7 })
-  assert.deepEqual(strengthPatch('more'), { shorten: true, minConfidence: 0.55 })
+  assert.deepEqual(strengthPatch('less'), { shorten: true, policy: 'every-step', minConfidence: 0.85 })
+  assert.deepEqual(strengthPatch('normal'), { shorten: true, policy: 'every-step', minConfidence: 0.7 })
+  assert.deepEqual(strengthPatch('more'), { shorten: true, policy: 'every-step', minConfidence: 0.55 })
   const eff = (over: Record<string, unknown>) => ({ channel: 'stable', policy: 'every-step', shorten: true, minConfidence: 0.7, ...over })
   for (const id of ['less', 'normal', 'more'] as const) assert.equal(strengthOf(eff(strengthPatch(id))), id)
   assert.equal(strengthOf(eff({ shorten: false, minConfidence: 0.55 })), 'off', 'off wins over the gate')
@@ -126,10 +126,19 @@ test('the chosen tab is remembered, optional, and survives a broken store; wheth
   assert.equal(readTab(store), 'results', 'results by default')
   writeTab('pins', store)
   assert.equal(readTab(store), 'pins')
+  writeTab('settings', store)
+  assert.equal(readTab(store), 'settings')
   assert.deepEqual([...memory.keys()], ['dsh-tameru.v1.tab'])
-  memory.set('dsh-tameru.v1.tab', 'settings')
+  memory.set('dsh-tameru.v1.tab', 'bogus')
   assert.equal(readTab(store), 'results', 'a tab that no longer exists falls back')
   const broken = { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') } }
   assert.equal(readTab(broken), 'results')
   assert.doesNotThrow(() => writeTab('results', broken))
+})
+
+test('a channel switch writes every displayed strength setting, while other edits stay sparse', () => {
+  const stable = { shorten: true, channel: 'stable', policy: 'every-step', gate: 0.7 }
+  assert.deepEqual(settingsPatch(stable, { ...stable, channel: 'beta' }), { shorten: true, channel: 'beta', policy: 'every-step', minConfidence: 0.7 }, 'the applied beta configuration is the one the controls displayed')
+  assert.deepEqual(settingsPatch(stable, { ...stable, gate: 0.62 }), { minConfidence: 0.62 })
+  assert.deepEqual(settingsPatch(stable, stable), {})
 })
