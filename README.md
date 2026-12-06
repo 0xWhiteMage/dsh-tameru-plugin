@@ -35,7 +35,7 @@ Removing it leaves `<Harness home>/tameru/` (pins and settings) — `/tameru pur
 
 ![A real Tameru interaction in DeepSeek Harness: typing a pin command, the pin count updating, the pins card opening and the strength menu opening](docs/images/real/dsh-tameru-ui.gif)
 
-*A real capture in a throwaway Harness 0.2.2-rc.5 web client with the plugin installed. The pin and strength frames exercise local UI only; the compaction frames below come from a deterministic localhost OpenAI-compatible mock model driving real Harness `pwsh` tool results through the real plugin and engine. No external model or credentials were used. To make the short demonstration fit the window, the capture profile set `activation: 0.3` and `protectRecent: 1` rather than the shipped defaults. Individual pin/strength frames: [bar](docs/images/real/bar-after-pin.png), [pins card](docs/images/real/pins-card.png), [strength menu](docs/images/real/strength-menu.png).*
+*A real capture in a throwaway Harness 0.2.2-rc.5 web client with the plugin installed. The pin and strength frames exercise local UI only; the compaction frames below come from a deterministic localhost OpenAI-compatible mock model driving real Harness `pwsh` tool results through the real plugin and engine. No external model or credentials were used. To make the short demonstration fit the window, the capture profile set `activation: 0.3` and `protectRecent: 1` rather than the shipped defaults. Individual pin/strength frames: [bar](docs/images/real/bar-after-pin.png), [pins card](docs/images/real/pins-card.png), [strength menu](docs/images/real/strength-menu.png), [custom strength editor](docs/images/real/strength-menu-custom.png).*
 
 ![Real shortened-results card with six compacted tool outputs, character reductions and Keep controls](docs/images/real/compaction-card.png)
 
@@ -44,6 +44,8 @@ Removing it leaves `<Harness home>/tameru/` (pins and settings) — `/tameru pur
 ## Settings
 
 Two channels. **`stable` (the default) runs the incumbent behaviour**: `every-step`, confidence gate 0.7 (Normal), activation 0.75, share 0.35, newest 4 protected, 6,000-char minimum, 24 per pass. **`beta`** honours `policy`; unset, it runs the unconfirmed `at-trigger` candidate. The bar shows a **Beta** badge on beta, and the card's last line names the channel, policy and gate in force.
+
+The strength button opens one compact popover: four direct preset cards with their gates and one-line explanations, plus a **Customize** section for shortening, channel, policy and a continuous confidence-gate control. When the current settings do not match a preset, the popover is labelled **Custom** and puts the editor first so the actual controls are immediately visible; choosing Less, Normal or More writes `policy: every-step` as well as its gate, so a beta trigger policy cannot leave the chosen preset stuck on Custom. The card's **Strength** tab exposes the same settings and reset control.
 
 This table is generated from `src/shared/settings-table.ts` (a test fails if it drifts):
 
