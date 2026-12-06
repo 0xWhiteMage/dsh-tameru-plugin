@@ -23,7 +23,7 @@ interface Block {
   [key: string]: unknown
 }
 
-/** Count Unicode code points without splitting surrogate pairs (the stock pruner's `codePointLength`). */
+/** Count Unicode code points without splitting surrogate pairs (the stock pruner's `codePointLength`). Keep semantically identical to `pinChars` in `src/client/model.ts`. */
 export const codePointLength = (text: string): number => Array.from(text).length
 
 /** Total Unicode code points across text blocks; non-text blocks cost zero (the stock pruner's `measureContent`). */
