@@ -8,6 +8,11 @@
 #   git config core.hooksPath scripts/git-hooks
 zero='0000000000000000000000000000000000000000'
 while read local_ref local_sha remote_ref remote_sha; do
+  # A HEAD (or @) refspec source arrives as-is, not as the checked-out branch
+  # name, so resolve it first. Detached HEAD stays unresolved and unchanged.
+  case "$local_ref" in
+    HEAD | @) local_ref=$(git symbolic-ref -q HEAD || printf '%s' "$local_ref") ;;
+  esac
   case "$local_ref $remote_ref" in
     refs/heads/backup/*\ * | *\ refs/heads/backup/*)
       if [ "$local_sha" != "$zero" ]; then

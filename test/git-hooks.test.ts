@@ -3,6 +3,8 @@
 // feeding it the same stdin lines git passes it: `<local ref> <local sha> <remote ref> <remote sha>`.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
@@ -43,4 +45,21 @@ test('allows deleting a remote backup branch', { skip }, () => {
   // the one backup/* operation we want to permit.
   const result = run(`(delete) ${ZERO} refs/heads/backup/x ${SHA}\n`)
   assert.equal(result.status, 0)
+})
+
+test('blocks pushing HEAD of a checked-out backup branch under another name', { skip }, () => {
+  // Git passes `HEAD` as the local ref for a `HEAD:dest` refspec, so the hook
+  // resolves it via `git symbolic-ref`, which needs a real checked-out branch.
+  const repo = mkdtempSync(join(tmpdir(), 'pre-push-'))
+  const git = (args: string[]) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' })
+  git(['init', '-q'])
+  git(['config', 'user.email', 't@t'])
+  git(['config', 'user.name', 't'])
+  git(['commit', '-qm', 'init', '--allow-empty'])
+  git(['checkout', '-qb', 'backup/pre-squash'])
+  const result = spawnSync('sh', [hook], {
+    cwd: repo, input: `HEAD ${SHA} refs/heads/review ${ZERO}\n`, encoding: 'utf8', timeout: 30_000,
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /backup/)
 })
