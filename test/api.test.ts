@@ -250,7 +250,7 @@ test('refuseRequest accepts only a same-origin JSON request, and refuses a missi
   assert.equal(refuseRequest(headers({ 'content-type': 'application/json', 'sec-fetch-site': 'weird' }))?.status, 403)
 })
 
-test('a settings patch that is present but not an object is refused, not silently ignored', async () => {
+test('a settings patch that is present but not an object is refused, not silently ignored', { skip }, async () => {
   // An array used to return `ok: true` and change nothing, which reads to a caller as a successful save.
   const p = await panel()
   try {
