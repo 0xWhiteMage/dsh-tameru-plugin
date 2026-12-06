@@ -138,12 +138,12 @@ test('the plugin\'s copies of the shared vocabulary and drawings equal the engin
 // shows up here instead of in the user's Harness. Effects are not run; open surfaces get a fixed anchor.
 function renderBar(options: {
   primitives: Record<string, unknown>; state?: Record<string, unknown>; props?: Record<string, unknown>
-  lang?: string; openTab?: 'results' | 'pins'; menuOpen?: boolean; fetch?: typeof fetch
+  lang?: string; openTab?: 'results' | 'pins' | 'settings'; menuOpen?: boolean; fetch?: typeof fetch
 }): any {
   const document = { documentElement: { lang: options.lang ?? 'en' }, body: {}, createElement: () => ({ setAttribute() {}, remove() {} }), head: { appendChild() {} } }
-  const anchor = { left: 12, bottom: 100, width: 264, maxHeight: 360 }
+  const anchor = { left: 12, bottom: 100, width: 380, maxHeight: 360 }
   const barState = [!!options.openTab, options.openTab, undefined, options.state, undefined, undefined, undefined, undefined, options.openTab ? anchor : undefined]
-  const menuState = [!!options.menuOpen, options.menuOpen ? anchor : undefined]
+  const menuState = [!!options.menuOpen, undefined, options.menuOpen ? anchor : undefined]
   let frame = { component: '', stateIndex: 0 }
   const react = {
     // components are called at once, as React would when it renders them, so the whole tree is there to look at
@@ -292,7 +292,7 @@ test('the context ring fills from the Harness projection but uses the plugin act
   assert.equal(find(ring, n => n.type === 'line').length, 0)
 })
 
-test('the strength menu checks the current preset, and Off patches only shortening', () => {
+test('the strength popover checks the current preset, forces every-step for a gate preset, and Off patches only shortening', () => {
   const requests: unknown[] = []
   const fetch: typeof globalThis.fetch = async (url, init) => {
     requests.push([url, init?.method, JSON.parse(String(init?.body))])
@@ -301,24 +301,70 @@ test('the strength menu checks the current preset, and Off patches only shorteni
   const bar = renderBar({ primitives: {}, state: liveState, menuOpen: true, fetch })
   const [trigger] = find(bar, n => n.props?.id === 'tameru-strength')
   assert.equal(trigger.props['aria-expanded'], true)
-  const [menu] = find(bar, n => n.props?.role === 'menu')
-  const options = find(menu, n => n.props?.role === 'menuitemradio')
-  const label = (option: any) => textOf(find(option, n => n.props?.className === 'name')[0])
-  assert.deepEqual(options.map(label), ['Off', 'Less', 'Normal', 'More'])
-  assert.deepEqual(options.filter(n => n.props['aria-checked']).map(label), ['Normal'])
+  const [panel] = find(bar, n => n.props?.role === 'dialog')
+  const options = find(panel, n => n.props?.className === 'tameru-preset')
+  const label = (option: any) => option.props['data-id']
+  assert.deepEqual(options.map(label), ['off', 'less', 'normal', 'more'])
+  assert.deepEqual(options.filter(n => n.props['aria-pressed']).map(label), ['normal'])
   options[2].props.onClick()
   assert.deepEqual(requests, [], 'picking the active preset does not rewrite settings')
   options[0].props.onClick()
   assert.deepEqual(requests, [['api/tameru', 'POST', { endpoint: 'settings', payload: { patch: { shorten: false } } }]])
+  options[1].props.onClick()
+  assert.deepEqual(requests[1], ['api/tameru', 'POST', { endpoint: 'settings', payload: { patch: { shorten: true, policy: 'every-step', minConfidence: 0.85 } } }], 'a gate preset also leaves beta trigger policies')
+  const sections = find(panel, n => n.props?.className === 'tameru-custom' || n.props?.className === 'tameru-presets')
+  assert.deepEqual(sections.map(n => n.props.className), ['tameru-presets', 'tameru-custom'], 'preset controls stay first while a preset is active')
+  const [customize] = find(panel, n => n.props?.className === 'tameru-customhead')
+  assert.ok(customize, 'the popover has direct custom settings controls')
+  assert.equal(customize.props['aria-expanded'], false, 'the editor is collapsed while a preset is active')
+  assert.match(textOf(customize), /Customize/)
 })
 
-test('the strength menu shows a custom value as checked but disabled', {}, () => {
+test('the strength popover opens the direct editor when a custom value is active', {}, () => {
   const state = { ...liveState, effective: { ...liveState.effective, minConfidence: 0.42 } }
   const bar = renderBar({ primitives: {}, state, menuOpen: true })
-  const [current] = find(bar, n => n.props?.role === 'menuitemradio' && n.props['aria-checked'])
-  assert.ok(current, 'the Custom setting on the trigger has no checked item in the menu')
-  assert.match(textOf(current), /Custom/)
-  assert.equal(current.props.disabled, true)
+  const [panel] = find(bar, n => n.props?.role === 'dialog')
+  const [current] = find(panel, n => n.props?.className === 'tameru-customhead')
+  assert.ok(current, 'the custom editor is present')
+  assert.equal(current.props['aria-expanded'], true)
+  assert.match(textOf(current), /Customize/)
+  assert.match(textOf(current), /Active/)
+  assert.match(textOf(panel), /policy every-step · confidence gate 0\.42/)
+  const sections = find(panel, n => n.props?.className === 'tameru-custom' || n.props?.className === 'tameru-presets')
+  assert.deepEqual(sections.map(n => n.props.className), ['tameru-custom', 'tameru-presets'], 'custom controls come first while they are the active state')
+  assert.equal(find(panel, n => n.type === 'input' && n.props.type === 'range').length, 1, 'the editor is inline, not hidden behind another screen')
+  assert.equal(find(panel, n => n.props?.role === 'menuitemradio').length, 0)
+})
+
+test('the settings tab exposes the custom channel, policy and gate controls without hiding the state in force', () => {
+  const state = { ...liveState, effective: { ...liveState.effective, channel: 'beta', policy: 'at-trigger', minConfidence: 0 } }
+  const bar = renderBar({ primitives: {}, state, openTab: 'settings' })
+  const [card] = find(bar, n => n.props?.role === 'dialog')
+  const text = textOf(card)
+  assert.match(text, /Custom comes from the channel, policy or confidence gate in force/)
+  assert.match(text, /Shortening/)
+  assert.match(text, /Channel/)
+  assert.match(text, /When to act/)
+  assert.match(text, /Confidence gate/)
+  assert.match(text, /Beta channel · policy at-trigger · confidence gate 0\.00/)
+  assert.deepEqual(find(card, n => n.type === 'button' && n.props['aria-pressed'] === true).map(textOf), ['beta', 'at-trigger'])
+  const [gate] = find(card, n => n.type === 'input' && n.props.type === 'number')
+  assert.equal(gate.props.value, '0')
+  assert.equal(gate.props.min, 0)
+  assert.equal(gate.props.max, 1)
+  assert.equal(gate.props.step, 'any', 'a custom gate is continuous, not limited to preset-sized increments')
+  const [apply] = find(card, n => n.type === 'button' && n.props.type === 'submit')
+  assert.equal(apply.props.disabled, true, 'an untouched form does not rewrite settings')
+  assert.equal(find(card, n => n.type === 'select').length, 0)
+})
+
+test('the stable editor disables beta-only policies instead of offering inert choices', () => {
+  const bar = renderBar({ primitives: {}, state: liveState, openTab: 'settings' })
+  const [card] = find(bar, n => n.props?.role === 'dialog')
+  const policyButton = (name: string) => find(card, n => n.type === 'button' && textOf(n) === name)[0]
+  assert.ok(!policyButton('every-step').props.disabled)
+  for (const name of ['at-trigger', 'hybrid', 'plan']) assert.equal(policyButton(name).props.disabled, true, `${name} is visibly inactive on stable`)
+  assert.equal(policyButton('plan').props.title, 'Beta only. Stable always uses every-step.')
 })
 
 test('queued rows cannot send another hold, while kept rows offer unkeep on the same reference', () => {
@@ -349,6 +395,7 @@ test('the dock uses the document locale and keeps the pins warning visible even 
   assert.equal(find(card, n => n.type === 'input').length, 0)
   const withRoom = renderBar({ primitives: {}, state: { ...state, pins: [] }, lang: 'zh-CN', openTab: 'pins' })
   const [input] = find(withRoom, n => n.type === 'input')
-  assert.equal(input.props.maxLength, 300)
+  assert.equal(input.props.maxLength, undefined)
+  assert.equal(typeof input.props.onChange, 'function')
   assert.equal(input.props['aria-label'], '一条 AI 必须始终看到的规则…')
 })
