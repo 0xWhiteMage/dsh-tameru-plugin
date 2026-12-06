@@ -246,7 +246,7 @@ function Viewer({ item, sessionId, t, act, notice, problem, onBack, onClose }: {
 function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessionId: string; refresh: () => void; t: Copy; onProblem: (raw: string) => void }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
-  const [removed, setRemoved] = useState<string | null>(null)
+  const [removed, setRemoved] = useState<{ text: string; position: number } | null>(null)
   const undoTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const pins = pinsOf(state)
   const limits = (state.limits ?? {}) as Json
@@ -262,12 +262,20 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
     onProblem(String(r.error))
     return false
   }
+  const restore = async (value: { text: string; position: number }) => {
+    if (busy) return
+    setBusy(true)
+    const r = await call('restore-pin', { sessionId, text: value.text, position: value.position }).catch(() => ({ ok: false, error: t.unreachable }))
+    setBusy(false)
+    if (r.ok) { refresh(); return }
+    onProblem(String(r.error))
+  }
   const submit = async () => { if (await add(text)) { setText(''); document.getElementById('tameru-pin-input')?.focus() } }
   const remove = async (position: number, value: string) => {
     const r = await call('unpin', { sessionId, position }).catch(() => ({ ok: false, error: t.unreachable }))
     if (!r.ok) { onProblem(String(r.error)); return }
     refresh()
-    setRemoved(value)
+    setRemoved({ text: value, position })
     clearTimeout(undoTimer.current)
     undoTimer.current = setTimeout(() => setRemoved(null), UNDO_MS)
     document.getElementById('tameru-pin-input')?.focus()
@@ -276,7 +284,7 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
   return h(Fragment, null,
     pins.length === 0 ? h('div', { className: 'tameru-line' }, t.pinsEmpty) : pins.map(({ text: pin, position }) =>
       h('div', { className: 'tameru-pin', key: `${position}:${pin}` }, h('span', { title: pin }, pin), h(IconButton, { icon: 'trash', label: `${t.removed}: ${pin}`, tip: t.removed, onClick: () => void remove(position, pin) }))),
-    removed !== null ? h('div', { className: 'tameru-undo', role: 'status' }, t.removed, h('button', { type: 'button', onClick: () => { const value = removed; setRemoved(null); void add(value) } }, t.undo)) : null,
+    removed !== null ? h('div', { className: 'tameru-undo', role: 'status' }, t.removed, h('button', { type: 'button', onClick: () => { const value = removed; setRemoved(null); void restore(value) } }, t.undo)) : null,
     full ? h('div', { className: 'tameru-line' }, t.pinsLimit(pins.length, limit!))
       : h('div', { className: 'tameru-add' },
           h('input', { id: 'tameru-pin-input', type: 'text', value: text, maxLength: max, placeholder: t.pinPlaceholder, 'aria-label': t.pinPlaceholder, onChange: (e: any) => setText(e.target.value),
