@@ -155,16 +155,28 @@ function lastUserText(messages: Array<{ message: Message }>, before: number): st
 export function buildQuery(messages: Array<{ seq: number; message: Message }>, resultIndex: number, callId: string, maxChars = 2000): string {
   const call = findToolCall(messages, resultIndex, callId)
   const parts = [call ? `${call.name} ${call.args}` : '', lastUserText(messages, resultIndex)].filter(part => part.trim().length > 0)
-  return parts.join('\n').slice(0, maxChars)
+  return sliceCharacters(parts.join('\n'), maxChars)
 }
 
 const PART_CHARS = 4000
 const LEAF_CHARS = 600
 const MAX_LEAVES = 32
 
+/** The first `max` Unicode code points of `text`, without splitting a surrogate pair. */
+function sliceCharacters(text: string, max: number): string {
+  let end = 0
+  let count = 0
+  for (const char of text) {
+    if (count >= max) break
+    end += char.length
+    count++
+  }
+  return text.slice(0, end)
+}
+
 /** Tool-call arguments cut down to what a query can use: every string at most `LEAF_CHARS`, bounded depth and width. */
 function boundArguments(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') return value.length > LEAF_CHARS ? value.slice(0, LEAF_CHARS) : value
+  if (typeof value === 'string') return value.length > LEAF_CHARS ? sliceCharacters(value, LEAF_CHARS) : value
   if (depth >= 6) return undefined
   if (Array.isArray(value)) return value.slice(0, MAX_LEAVES).map(item => boundArguments(item, depth + 1)).filter(item => item !== undefined)
   if (typeof value === 'object' && value !== null) {
@@ -188,7 +200,7 @@ function boundedCall(block: ContentBlock): QueryCall {
     }
   }
   const bounded = boundArguments(args)
-  return { name: String(block.name ?? '').slice(0, 200), ...(bounded === undefined ? {} : { arguments: bounded }) }
+  return { name: sliceCharacters(String(block.name ?? ''), 200), ...(bounded === undefined ? {} : { arguments: bounded }) }
 }
 
 /**
@@ -203,7 +215,7 @@ export function realUserText(message: Message): string | undefined {
   if (text === undefined || text.trim() === '') return undefined
   const head = text.trimStart()
   if (head.startsWith('<compacted-summary>') || head.startsWith(TRAIL_NOTE_PREFIX)) return undefined
-  return text.slice(0, PART_CHARS)
+  return sliceCharacters(text, PART_CHARS)
 }
 
 /**
@@ -224,7 +236,7 @@ export function queryPartsFor(messages: Array<{ seq: number; message: Message }>
     const content = contentBlocks(message)
     if (content === undefined) continue
     parts.after = {
-      text: content.filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text as string).join('\n').slice(0, PART_CHARS),
+      text: sliceCharacters(content.filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text as string).join('\n'), PART_CHARS),
       calls: content.filter(b => b.type === 'tool-call').slice(0, 8).map(boundedCall),
     }
     break
