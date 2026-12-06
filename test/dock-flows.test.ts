@@ -255,6 +255,6 @@ test('pin input ignores both IME Enter forms, then submits the finished line and
   assert.deepEqual(actions, [
     { endpoint: 'pin', payload: { sessionId: 'chat', text: '保持日志' } },
     { endpoint: 'unpin', payload: { sessionId: 'chat', position: 1 } },
-    { endpoint: 'pin', payload: { sessionId: 'chat', text: 'Keep the build log' } },
+    { endpoint: 'restore-pin', payload: { sessionId: 'chat', text: 'Keep the build log', position: 1 } },
   ])
 })
