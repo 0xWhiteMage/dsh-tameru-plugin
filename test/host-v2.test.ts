@@ -317,3 +317,13 @@ test('the pieces are bounded: long strings, wide objects, deep objects and many 
   assert.ok(JSON.stringify(parts).length < 40_000)
   assert.equal(queryPartsFor([result('zz')], 0, 'zz').call, undefined, 'no call found: no call piece')
 })
+
+test('query bounds count astral characters whole rather than splitting surrogate pairs', () => {
+  const messages = [user('u'.repeat(3999) + '😀tail'), call('bash', { command: 'x'.repeat(599) + '😀tail' }), result()]
+  const parts = queryPartsFor(messages, 2, 'c1')
+  assert.equal(Array.from(parts.lastUser ?? '').length, 4000)
+  assert.ok((parts.lastUser ?? '').includes('😀'), 'the astral character at the user cap stays whole')
+  const args = parts.call!.arguments as Record<string, unknown>
+  assert.equal(Array.from(args.command as string).length, 600)
+  assert.ok((args.command as string).includes('😀'), 'the astral character at the argument cap stays whole')
+})
