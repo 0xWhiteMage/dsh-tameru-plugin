@@ -66,6 +66,14 @@ test('the credential screen covers the vendor, assignment and high-entropy shape
     'password = hunter22',
     'password = mypass12',
     'token: abcdefg12',
+    'password = 16-character abc123SECRET',
+    'passphrase = correct horse battery',
+    'passphrase = correct horse battery 123!',
+    'passphrase = use choose prefer 99999999 characters',
+    'passphrase = 99999999 characters',
+    'passphrase = minimum 12345678901234567890123456789012 characters',
+    'DB_PASSWORD=16-character minimum',
+    'apiToken: 16-character minimum',
     // A service-prefixed assignment (the keyword joined to a service name).
     'DB_PASSWORD=hunter2hunter2',
     'AWS_SECRET_KEY=abcdefghijklmnop',
@@ -75,8 +83,7 @@ test('the credential screen covers the vendor, assignment and high-entropy shape
   // Ordinary instructions that must still be pinnable — including the shapes the widened screen used to refuse by accident: a versioned
   // source path (the base64 rule matched across the `/` and stopped at the dot), an image path, a design token (`token` matched inside
   // `designToken`), and punctuated passphrase advice.
-  for (const fine of ['the token limit is 8000 per request', 'Generate a passphrase: preferably six random words', 'Generate a passphrase: preferably, use six random words.', 'commit a3f9c1d8', 'use the staging database, db-eu-staging', 'family 👨‍👩‍👧 matters', 'Never delete the production database without asking', 'keep {{this}} literal', 'Do not edit src/components/ButtonGroupV2.tsx', 'Do not edit src/components/ButtonGroupV2.tsx in the checkout flow', 'Do not edit app/EnterpriseDashboardV2/_components/UsageChart.tsx', 'AbcdEfghIjklMnopQrstUvwxYz1234567890abcd/abcd/file.ts', // deliberately ambiguous: expected to stay pinnable
-    'keep AbcdEfghIjklMnopQrstUvwx1-component/abcd/file.ts unchanged', 'Do not replace docs/images/real/compaction-card.png', 'Use designToken=colors.brand.primary']) assert.equal(refusal(fine), undefined, fine)
+  for (const fine of ['the token limit is 8000 per request', 'Generate a passphrase: preferably six random words', 'Generate a passphrase: preferably, use six random words.', 'Password: 16-character minimum', 'Password: 16-character minimum with symbols', 'Password: 16-character minimum and one uppercase letter', 'Password: at least 16 characters', 'Password: use at least 16 characters.', 'Password: 16 characters or more', 'Password: at a minimum of 16 characters', 'Password: use a 16-character minimum', 'Password: 16-character minimum with one or more symbols', 'Password: 16-character minimum, one uppercase letter', 'Password: 16 characters minimum', 'Password: 16-character minimum with mixed case,numbers,symbols', 'Password: 16 character minimum with one or more symbols', 'Token: 4 chars on average in English', 'Token: 16-character minimum with symbols', 'commit a3f9c1d8', 'use the staging database, db-eu-staging', 'family 👨‍👩‍👧 matters', 'Never delete the production database without asking', 'keep {{this}} literal', 'Do not edit src/components/ButtonGroupV2.tsx', 'Do not edit src/components/ButtonGroupV2.tsx in the checkout flow', 'Do not replace docs/images/real/compaction-card.png', 'Use designToken=colors.brand.primary', 'Do not edit app/EnterpriseDashboardV2/_components/UsageChart.tsx', 'AbcdEfghIjklMnopQrstUvwxYz1234567890abcd/abcd/file.ts', 'keep AbcdEfghIjklMnopQrstUvwx1-component/abcd/file.ts unchanged']) assert.equal(refusal(fine), undefined, fine)
 })
 
 test('pins in a file persist across instances, survive damage, and leave nothing else behind', () => {
