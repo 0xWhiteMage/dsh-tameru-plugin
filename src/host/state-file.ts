@@ -16,18 +16,37 @@ const SID_SYSTEM = 'S-1-5-18'
 const SID_ADMINISTRATORS = 'S-1-5-32-544'
 
 /**
- * This user's own SID, from the process token. `icacls` accepts `*S-1-5-…`, so the principal is named the same way on every display language.
- * Read with `whoami /user`, whose last CSV column is the SID; `undefined` when it cannot be read, and the caller falls back to the account
- * name.
+ * This user's exact Windows identity: token SID plus qualified account name.
  */
-function currentUserSid(tool: string): string | undefined {
+export interface WindowsUserIdentity {
+  sid?: string
+  name?: string
+}
+
+/** The configured-account fallback: `USERDOMAIN\USERNAME` when the domain is known, else the bare username. */
+function configuredUserIdentity(): WindowsUserIdentity {
+  const user = process.env.USERNAME?.trim()
+  if (!user) return {}
+  const domain = process.env.USERDOMAIN?.trim()
+  return { name: domain ? `${domain}\\${user}` : user }
+}
+
+/**
+ * This user's exact identity, from the process token when possible. `icacls` accepts `*S-1-5-…`, so the grant is named the same
+ * way on every display language; `whoami /user` also gives the exact qualified account name verification must use. Environment
+ * variables are only a fallback: a missing or stale `USERDOMAIN` must not make verification reject the signed-in account.
+ */
+function currentUserIdentity(tool: string): WindowsUserIdentity {
+  const fallback = configuredUserIdentity()
   const whoami = join(dirname(tool), 'whoami.exe')
-  if (!existsSync(whoami)) return undefined
+  if (!existsSync(whoami)) return fallback
   try {
     const output = execFileSync(whoami, ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-    return /"(S-1-5-[0-9-]+)"\s*$/.exec(output.trim())?.[1]
+    const match = /^"((?:[^"]|"")+)","(S-1-5-[0-9-]+)"\s*$/.exec(output.trim())
+    if (!match) return fallback
+    return { name: match[1]!.replace(/""/g, '"'), sid: match[2]! }
   } catch {
-    return undefined
+    return fallback
   }
 }
 
@@ -59,18 +78,17 @@ function windowsAclTool(): string | undefined {
 /**
  * Is this principal one of the three we keep — this user, SYSTEM, or the BUILT-IN Administrators group?
  *
- * Matching is EXACT for the two groups, never by a `\system`/`\administrators` suffix: a domain's own `Administrators` group would
- * otherwise match, and its members would keep access to private state. A localized Windows prints a translated name, so the group is
- * matched by the SID `icacls` resolved, which the caller passes in (`SYSTEM_SIDS`, `ADMIN_SIDS`); a name match is the fallback when no SID
- * list is available.
+ * Matching is EXACT for the two groups and for the user. A domain's own `Administrators` group, or another domain's account with the
+ * same username, is not this user and must not keep access to private state. A localized Windows prints translated group names, so the
+ * groups are matched by SID when one is printed; exact names remain the fallback for the forms `icacls` prints.
  */
-function isKeptPrincipal(principal: string, user: string | undefined, groupSids: Set<string>): boolean {
+export function isKeptPrincipal(principal: string, user: WindowsUserIdentity, groupSids: Set<string>): boolean {
   const lower = principal.toLowerCase()
-  // A principal printed as a raw SID (`S-1-5-…`): keep it only when it is one of the two groups' SIDs.
-  if (/^s-1-5-/i.test(lower)) return groupSids.has(lower)
+  // A principal printed as a raw SID (`S-1-5-…`): keep this user's exact token SID or one of the two groups' SIDs.
+  if (/^s-1-5-/i.test(lower)) return groupSids.has(lower) || user.sid?.toLowerCase() === lower
   if (lower === 'nt authority\\system' || lower === 'system') return true
   if (lower === 'builtin\\administrators' || lower === 'administrators') return true
-  return user !== undefined && lower === user.toLowerCase() || (user !== undefined && lower.endsWith(`\\${user.toLowerCase()}`))
+  return user.name !== undefined && lower === user.name.toLowerCase()
 }
 
 /**
@@ -94,14 +112,13 @@ function tightenWindowsAcl(directory: string, key: string = directory): boolean 
   if (aclDone.has(key)) return true
   const tool = windowsAclTool()
   if (!tool) return false
-  const sid = currentUserSid(tool)
-  const user = process.env.USERNAME?.trim()
-  if (!sid && !user) return false
-  // A SID is `*S-1-5-…`; without one, fall back to the account name, which icacls resolves in the current locale.
-  const principal = sid ? `*${sid}` : (process.env.USERDOMAIN?.trim() ? `${process.env.USERDOMAIN.trim()}\\${user}` : user!)
+  const identity = currentUserIdentity(tool)
+  if (!identity.sid && !identity.name) return false
+  // A SID is `*S-1-5-…`; without one, fall back to the exact account name, which icacls resolves in the current locale.
+  const principal = identity.sid ? `*${identity.sid}` : identity.name!
   // The principals the folder names now that are NOT the three we want: those are removed in the same call.
   const foreign = (windowsAclEntries(directory) ?? [])
-    .filter(name => !isKeptPrincipal(name, user, SYSTEM_SIDS))
+    .filter(name => !isKeptPrincipal(name, identity, SYSTEM_SIDS))
     // A raw SID needs the `*` prefix; a friendly name does not.
     .map(name => (/^s-1-5-/i.test(name) ? `*${name}` : name))
   const args = [directory, '/inheritance:r']
@@ -112,7 +129,7 @@ function tightenWindowsAcl(directory: string, key: string = directory): boolean 
   } catch {
     return false
   }
-  if (!verifyWindowsAcl(directory)) return false
+  if (!verifyWindowsAcl(directory, identity)) return false
   aclDone.add(key)
   return true
 }
@@ -146,11 +163,10 @@ function windowsAclEntries(directory: string): string[] | undefined {
  * Check the applied list: every entry must be this user, SYSTEM or the BUILT-IN Administrators group, matched by the SAME rule the apply
  * step uses (exact group names, never a suffix), so a domain `Administrators` group cannot pass.
  */
-function verifyWindowsAcl(directory: string): boolean {
+function verifyWindowsAcl(directory: string, identity: WindowsUserIdentity): boolean {
   const entries = windowsAclEntries(directory)
   if (entries === undefined) return true // no readable list: the applied grants are the evidence
-  const user = process.env.USERNAME?.trim()
-  return entries.every(principal => isKeptPrincipal(principal, user, SYSTEM_SIDS))
+  return entries.every(principal => isKeptPrincipal(principal, identity, SYSTEM_SIDS))
 }
 
 /**
