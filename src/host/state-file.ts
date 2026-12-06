@@ -1,5 +1,6 @@
-import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
 
 // Modes and owners are POSIX only: on Windows the folder keeps the access list it inherits from the user's profile, and only the link and
 // plain-file checks apply.
@@ -7,16 +8,171 @@ const posix = process.platform !== 'win32'
 
 const refused = (path: string, why: string): Error => new Error(`${path} ${why}, so Tameru leaves it alone`)
 
+/** Folders whose Windows access list this process has tightened AND verified, so neither `icacls` call repeats on the prompt path. */
+const aclDone = new Set<string>()
+
+/** The well-known SIDs, which do not change with the display language: SYSTEM and Administrators. */
+const SID_SYSTEM = 'S-1-5-18'
+const SID_ADMINISTRATORS = 'S-1-5-32-544'
+
+/**
+ * This user's own SID, from the process token. `icacls` accepts `*S-1-5-…`, so the principal is named the same way on every display language.
+ * Read with `whoami /user`, whose last CSV column is the SID; `undefined` when it cannot be read, and the caller falls back to the account
+ * name.
+ */
+function currentUserSid(tool: string): string | undefined {
+  const whoami = join(dirname(tool), 'whoami.exe')
+  if (!existsSync(whoami)) return undefined
+  try {
+    const output = execFileSync(whoami, ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    return /"(S-1-5-[0-9-]+)"\s*$/.exec(output.trim())?.[1]
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The Windows ACL helper, by absolute path. `execFileSync('icacls', …)` resolves the name on the child PATH, and on Windows the current
+ * working directory is searched before PATH, so a Harness started in an attacker-controlled workspace could run a planted `icacls.exe`.
+ * The system copy lives under `%SystemRoot%\System32`; if it is not there, hardening is skipped rather than guessed.
+ */
+function windowsAclTool(): string | undefined {
+  const root = process.env.SystemRoot?.trim()
+  if (!root) return undefined
+  const tool = join(root, 'System32', 'icacls.exe')
+  return existsSync(tool) ? tool : undefined
+}
+
+/**
+ * On Windows, give the folder an access list naming only this user, SYSTEM and Administrators — by SID, so a localized Windows reports
+ * `BUILTIN\Administrateurs` or `NT-AUTORITÄT\SYSTEM` and still matches.
+ *
+ * It is applied in ONE `icacls` invocation. `/reset` cannot combine with `/grant:r`, so the foreign entries are named explicitly with
+ * `/remove:g` alongside `/inheritance:r` and the three grants. That is what makes it atomic: a `/reset` followed by a separate grant would
+ * re-expose the folder to inherited readers for a moment, and a user whose permission to change the list comes from an explicit grant would
+ * lose it before the replacement ran. The foreign principals are read from the folder's current list first, so only those actually present
+ * are named.
+ *
+ * Returns true when applied and verified; a failure is not remembered, so the next access retries rather than leaving the folder unwatched
+ * for the session.
+ */
+/**
+ * Is this principal one of the three we keep — this user, SYSTEM, or the BUILT-IN Administrators group?
+ *
+ * Matching is EXACT for the two groups, never by a `\system`/`\administrators` suffix: a domain's own `Administrators` group would
+ * otherwise match, and its members would keep access to private state. A localized Windows prints a translated name, so the group is
+ * matched by the SID `icacls` resolved, which the caller passes in (`SYSTEM_SIDS`, `ADMIN_SIDS`); a name match is the fallback when no SID
+ * list is available.
+ */
+function isKeptPrincipal(principal: string, user: string | undefined, groupSids: Set<string>): boolean {
+  const lower = principal.toLowerCase()
+  // A principal printed as a raw SID (`S-1-5-…`): keep it only when it is one of the two groups' SIDs.
+  if (/^s-1-5-/i.test(lower)) return groupSids.has(lower)
+  if (lower === 'nt authority\\system' || lower === 'system') return true
+  if (lower === 'builtin\\administrators' || lower === 'administrators') return true
+  return user !== undefined && lower === user.toLowerCase() || (user !== undefined && lower.endsWith(`\\${user.toLowerCase()}`))
+}
+
+/**
+ * The SIDs the folder's entries resolve to, when `icacls` can print them (`/sid`? no: a second listing with `/q` still prints names). The
+ * group names are matched by name here, and a raw SID entry by the two well-known SIDs; this is the set `isKeptPrincipal` consults.
+ */
+const SYSTEM_SIDS = new Set([SID_SYSTEM.toLowerCase(), SID_ADMINISTRATORS.toLowerCase()])
+
+/**
+ * On Windows, give the folder an access list naming only this user, SYSTEM and Administrators — by SID, so a localized Windows reports
+ * `BUILTIN\Administrateurs` or `NT-AUTORITÄT\SYSTEM` and still matches.
+ *
+ * Applied in ONE `icacls` invocation: `/reset` cannot combine with `/grant:r`, so the foreign entries are named explicitly with `/remove`
+ * (which removes a DENY as well as an ALLOW — `/remove:g` left an explicit deny in place, and the verify then rejected the folder) alongside
+ * `/inheritance:r` and the three grants. That is what makes it atomic: a `/reset` followed by a separate grant would re-expose the folder to
+ * inherited readers for a moment, and a user whose permission to change the list came from an explicit grant would lose it before the
+ * replacement ran. A principal the listing prints as a raw SID gets the `*` prefix `icacls` requires for a numeric argument.
+ */
+function tightenWindowsAcl(directory: string, key: string = directory): boolean {
+  if (posix) return true
+  if (aclDone.has(key)) return true
+  const tool = windowsAclTool()
+  if (!tool) return false
+  const sid = currentUserSid(tool)
+  const user = process.env.USERNAME?.trim()
+  if (!sid && !user) return false
+  // A SID is `*S-1-5-…`; without one, fall back to the account name, which icacls resolves in the current locale.
+  const principal = sid ? `*${sid}` : (process.env.USERDOMAIN?.trim() ? `${process.env.USERDOMAIN.trim()}\\${user}` : user!)
+  // The principals the folder names now that are NOT the three we want: those are removed in the same call.
+  const foreign = (windowsAclEntries(directory) ?? [])
+    .filter(name => !isKeptPrincipal(name, user, SYSTEM_SIDS))
+    // A raw SID needs the `*` prefix; a friendly name does not.
+    .map(name => (/^s-1-5-/i.test(name) ? `*${name}` : name))
+  const args = [directory, '/inheritance:r']
+  if (foreign.length > 0) args.push('/remove', ...foreign)
+  args.push('/grant:r', `${principal}:(OI)(CI)F`, '/grant:r', `*${SID_SYSTEM}:(OI)(CI)F`, '/grant:r', `*${SID_ADMINISTRATORS}:(OI)(CI)F`)
+  try {
+    execFileSync(tool, args, { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    return false
+  }
+  if (!verifyWindowsAcl(directory)) return false
+  aclDone.add(key)
+  return true
+}
+
+/**
+ * The folder's access list as `icacls` reports it, or `undefined` when it cannot be read.
+ */
+function windowsAclEntries(directory: string): string[] | undefined {
+  const tool = windowsAclTool()
+  if (!tool) return undefined
+  try {
+    const output = execFileSync(tool, [directory], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    // `icacls <folder>` prints "<path> <first principal>:<flags>" then one indented "<principal>:<flags>" per further entry. Cut at the
+    // FIRST ":(" to drop the flags; then a principal that starts with the folder's own path has the path stripped off in front of it.
+    const entries: string[] = []
+    for (const raw of output.split(/\r?\n/)) {
+      const line = raw.trim()
+      const at = line.indexOf(':(')
+      if (at < 0) continue
+      let principal = line.slice(0, at).trim()
+      if (principal.startsWith(directory)) principal = principal.slice(directory.length).trim()
+      if (principal !== '') entries.push(principal)
+    }
+    return entries
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Check the applied list: every entry must be this user, SYSTEM or the BUILT-IN Administrators group, matched by the SAME rule the apply
+ * step uses (exact group names, never a suffix), so a domain `Administrators` group cannot pass.
+ */
+function verifyWindowsAcl(directory: string): boolean {
+  const entries = windowsAclEntries(directory)
+  if (entries === undefined) return true // no readable list: the applied grants are the evidence
+  const user = process.env.USERNAME?.trim()
+  return entries.every(principal => isKeptPrincipal(principal, user, SYSTEM_SIDS))
+}
+
 /**
  * Make and check our state folder (`<Harness home>/tameru`): a real folder, not a link, owned by this user and closed to everyone else.
  * Pins are the user's own standing instructions, so a folder that is not safe is refused (this throws) rather than used. Access for
  * group and others is removed; the owner's own bits are left as they are, so a folder made read-only stays read-only.
+ *
+ * On Windows there is no mode bit, so the access list is tightened instead and the result is checked: a failure to apply it, or an entry
+ * naming a principal other than this user, SYSTEM or Administrators, means the pins are not private and the folder is refused.
  */
 export function securePrivateDir(directory: string): void {
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const stat = lstatSync(directory)
   if (!stat.isDirectory()) throw refused(directory, 'is not a folder')
-  if (!posix) return
+  if (!posix) {
+    // Applied and verified in one step. The memo is keyed by the folder's IDENTITY — device, inode AND creation time — so a folder deleted
+    // and recreated under the same path is checked again: Windows reuses inode numbers quickly, and `birthtimeMs` changes when a folder is
+    // recreated, so the pair distinguishes the two. A failure (no tool, no permission, a foreign principal left) refuses the folder.
+    const key = `${directory}\u0000${stat.dev}:${stat.ino}:${stat.birthtimeMs}`
+    if (!tightenWindowsAcl(directory, key)) throw refused(directory, 'could not have its access list restricted to this user')
+    return
+  }
   if (stat.uid !== process.getuid?.()) throw refused(directory, 'belongs to another user')
   if ((stat.mode & 0o077) !== 0) chmodSync(directory, stat.mode & 0o700)
 }

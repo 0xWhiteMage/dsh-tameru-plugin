@@ -54,8 +54,15 @@ export class LineSplitter {
   }
 }
 
-/** The arguments every worker start uses: isolated (no environment, no user site, no script directory on the path), no bytecode. */
-export const WORKER_FLAGS = ['-I', '-B'] as const
+/**
+ * The arguments every worker start uses: isolated (no environment, no user site, no script directory on the path), no bytecode, and
+ * `-S` (no `site` at all). `-I` implies `-P`, `-E` and `-s`, but NOT `-S`: `site` still runs, so a `sitecustomize.py` or `.pth` planted
+ * in the bundled interpreter's own `Lib\site-packages` executes hostile code inside the worker — and the bundled interpreter lives under
+ * `DSH_HOME`, which the same user can write. The engine is standard-library only (it needs no third-party package), so `-S` costs nothing
+ * and closes that surface: verified that the worker answers `version` and runs a real `compress` under it, and that a planted
+ * `sitecustomize.py` no longer runs.
+ */
+export const WORKER_FLAGS = ['-I', '-B', '-S'] as const
 
 /**
  * Start the worker with Node's own child_process. Used by the tests and anywhere the Harness's managed subprocess service is

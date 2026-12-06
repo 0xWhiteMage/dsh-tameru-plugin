@@ -105,6 +105,10 @@ export class EngineClient {
     this.disabledSteps = 0
     this.failures = []
     this.lastError = undefined
+    // A fresh worker deserves a fresh protocol probe: without this, three failed probes (a worker slow to import at startup) left
+    // `probeAttempts` exhausted for the rest of the session, and every later request silently fell back to the protocol-1 wire — no
+    // `preset`, no `redact_secrets`, no `policy`. A direct `probe()` recovered it, but nothing in the pass calls one.
+    this.probeAttempts = 0
   }
 
   /**

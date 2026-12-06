@@ -65,11 +65,25 @@ export function policyFor(backend: BackendLike | undefined, provider: string, mo
  * True when something other than the backend itself has taken over its automatic compaction for this agent. DS Bot does this for its
  * Bots: it assigns its own functions to the engine object, shadowing the backend's. Tameru then does nothing for that agent, because
  * the other plugin is managing the context and our changes would shift the counts it relies on.
+ *
+ * `config.auto === false` is NOT "managed elsewhere": it means the backend's own automatic compaction is switched off, and nobody else
+ * has taken it over. Standing down for it left Tameru inert in every chat of a deployment that simply turned stock compaction off, which
+ * is the opposite of what it should do (it is the only thing shortening results there).
  */
 export function compactionIsManagedElsewhere(backend: BackendLike | undefined): boolean {
   if (!backend) return false
   for (const method of ['compactIfNeeded', 'compactNow', 'compactRegion', 'summarize'] as const) {
     if (Object.hasOwn(backend, method)) return true
   }
-  return backend.config?.auto === false
+  return false
+}
+
+/**
+ * True when the backend's own automatic compaction (and so its tool-result pruner) will run, which is what the `at-trigger` and `hybrid`
+ * policies schedule their pass against. `config.auto === false` turns it off: the threshold still marks when the backend WOULD have
+ * compacted, but no cut follows, so a policy must not decline an extract for being longer than a cut that never happens. An absent config
+ * is the stock default (`auto: true`).
+ */
+export function stockPruningEnabled(backend: BackendLike | undefined): boolean {
+  return backend?.config?.auto !== false
 }

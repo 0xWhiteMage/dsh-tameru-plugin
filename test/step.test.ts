@@ -58,7 +58,10 @@ test('a backend another plugin has taken over is recognised, and a plain one is 
   const taken: any = new Plain()
   taken.compactIfNeeded = () => null
   assert.equal(compactionIsManagedElsewhere(taken), true, 'an own property shadows the backend, as DS Bot does')
-  assert.equal(compactionIsManagedElsewhere({ config: { auto: false } }), true)
+  // `auto: false` means the backend's OWN automatic compaction is switched off, not that another plugin took it over. Standing down for it
+  // left Tameru inert in every chat of a deployment that simply turned stock compaction off.
+  assert.equal(compactionIsManagedElsewhere({ config: { auto: false } }), false, 'auto:false is not "managed elsewhere"')
+  assert.equal(compactionIsManagedElsewhere({ config: { auto: true } }), false)
   assert.equal(compactionIsManagedElsewhere(undefined), false)
 })
 

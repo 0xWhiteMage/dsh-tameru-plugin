@@ -176,7 +176,8 @@ function fromWireDropped(value: unknown): Dropped[] {
   const out: Dropped[] = []
   for (const row of value.slice(0, 3)) {
     if (Array.isArray(row) && typeof row[0] === 'string' && typeof row[1] === 'number' && Number.isFinite(row[1]) && row[1] > 0) {
-      out.push({ category: row[0], lines: Math.floor(row[1]), where: typeof row[2] === 'string' ? row[2] : '' })
+      // The category and locator end up in the read-original header, which is written into the session: both are repaired too.
+      out.push({ category: wellFormed(row[0]), lines: Math.floor(row[1]), where: typeof row[2] === 'string' ? wellFormed(row[2]) : '' })
     }
   }
   return out
@@ -194,12 +195,17 @@ const bounded = (value: unknown, low: number, high: number, fallback: number): n
  */
 const confidenceOf = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null
+/**
+ * Text as it can travel: a lone surrogate is valid UTF-16 but not valid Unicode, and every UTF-8 encode (the HTTP body, a log write)
+ * turns it into U+FFFD, so the bytes the model receives differ from what the host built. A worker reply is repaired here, at the boundary.
+ */
+const wellFormed = (value: string): string => (value.isWellFormed?.() === false ? value.toWellFormed() : value)
 
 export function fromWireResult(result: Record<string, unknown>): CompressResult | undefined {
   if (typeof result.text !== 'string' || typeof result.fail_open !== 'boolean') return undefined
   const number = (value: unknown): number => bounded(value, 0, Number.MAX_SAFE_INTEGER, 0)
   return {
-    text: result.text,
+    text: wellFormed(result.text),
     failOpen: result.fail_open,
     originalTokens: number(result.original_tokens),
     keptTokens: number(result.kept_tokens),
@@ -395,7 +401,7 @@ export function fromWirePlan(result: Record<string, unknown>): PlanReply | undef
       id: action.id,
       event: typeof action.event === 'string' ? action.event : '',
       action: action.action as PlanAction['action'],
-      reason: action.reason,
+      reason: wellFormed(action.reason),
       pHat: nullableNumber(action.p_hat),
       V: nullableNumber(action.V),
       L: nullableNumber(action.L),
