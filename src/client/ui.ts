@@ -25,6 +25,7 @@ const GENERIC: Record<string, { host: string; path: string }> = {
   check: { host: 'IconCheckOutlineRegular', path: 'M3 8.5l3.5 3.5L13 4.5' },
   list: { host: 'IconFlatListOutlineRegular', path: 'M3 4.5h10M3 8h10M3 11.5h10' },
   pin: { host: 'IconPinOutlineRegular', path: 'M5.5 2h5M6.5 2v4L4.5 9h7l-2-3V2M8 9v5' },
+  settings: { host: 'IconSettingsOutlineRegular', path: 'M2.5 4.5h11M2.5 11.5h11M6 3v3M10 10v3' },
 }
 
 export type IconName = keyof typeof GENERIC
