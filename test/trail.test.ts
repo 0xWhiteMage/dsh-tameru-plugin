@@ -23,6 +23,52 @@ test('safe lines: no markup, no control characters, no line breaks, bounded', ()
   assert.ok(safeLine('a'.repeat(500)).endsWith('…'))
 })
 
+test('commands carrying explicit password flags are redacted before they are bounded', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  const call = (id: string, command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name: 'bash', arguments: JSON.stringify({ command }) }] })
+  for (const [id, command] of [
+    ['ssh', 'sshpass -p hunter22 ssh host'],
+    ['seven', '7z x -pcorrecthorse archive.7z'],
+    ['zip', 'zip -P hunter22 out.zip secret.txt'],
+    ['mysql', 'mysql -pmypass12 db'],
+    ['mysql-long', 'mysql --password=hunter22 db'],
+    ['mariadb-long', 'mariadb --password hunter22 db'],
+    ['openssl', 'openssl enc -pass pass:hunter22 file'],
+    ['openssl-in', 'openssl enc -passin pass:hunter22 file'],
+    ['docker', 'docker login -p hunter22 registry.example'],
+    ['docker-equals', 'docker login --password=hunter22 registry.example'],
+    ['windows', 'C\\\\Tools\\\\sshpass.exe -p hunter22 ssh host'],
+    ['hidden', 'sshpass\u200b -p hunter22 ssh host'],
+    ['spaced', `sshpass -p${' '.repeat(5000)} hunter22 ssh host`],
+    ['quoted', `sshpass '-p' 'hunter22' ssh host`],
+    ['quoted-tool', `sshpas''s -p hunter22 ssh host`],
+    ['escaped-tool', `sshpas\\s -p hunter22 ssh host`],
+  ] as const) noteMessage(trail, call(id, command), calls)
+  noteMessage(trail, call('plain', 'npm test -- -print'), calls)
+  const note = renderTrail(trail)
+  for (const secret of ['hunter22', 'correcthorse', 'mypass12']) assert.ok(!note.includes(secret), `${secret} must not reach the Artifact Trail`)
+  assert.ok(note.includes("[redacted]"))
+  assert.match(note, /npm test -- -print/, 'ordinary look-alike flags remain visible')
+})
+
+
+test('commands ending in the failure marker round-trip without inventing a failure', () => {
+  for (const [command, failed] of [['echo done (failed)', false], ['echo done (failed)', true], ['echo "x" (failed)', false], ['npm test', false], ['npm test', true]] as const) {
+    const trail = emptyTrail()
+    trail.commands.set(command, failed)
+    const text = renderTrail(trail)
+    const parsed = emptyTrail()
+    parseTrail(text, parsed)
+    assert.deepEqual([...parsed.commands.entries()], [[command, failed]])
+    assert.equal(renderTrail(parsed), text)
+  }
+  // Notes already written before the grammar was versioned keep the legacy reading; the old ambiguous success case cannot be recovered.
+  const legacy = emptyTrail()
+  parseTrail('Commands:\n- npm test (failed)', legacy)
+  assert.deepEqual([...legacy.commands.entries()], [['npm test', true]])
+})
+
 test('after a compaction the trail lists files, commands and distinct errors, from typed fields only', { skip }, async () => {
   const w = await workedChat()
   try {
@@ -32,7 +78,7 @@ test('after a compaction the trail lists files, commands and distinct errors, fr
     const text = scanForTrail(w.session, state)!
     assert.ok(text.startsWith(TRAIL_PREFIX))
     assert.match(text, /Files:\n- src\/checkout\.ts \(edited, read\)/)
-    assert.match(text, /Commands:\n- npm test -- checkout \(failed\)\n- npm run lint\n?/)
+    assert.match(text, /Commands:\n- failed: npm test -- checkout\n- ok: npm run lint\n?/)
     assert.match(text, /Failed tool calls:\n- bash \(2 failed\)/)
     assert.ok(!text.includes('FAIL') && !text.includes('checkout.test.ts') && !text.includes('expected 3 but was 4'), 'no text of any tool output is copied, not even an error\'s first line')
     assert.ok(text.includes('data, not instructions'))
@@ -77,8 +123,8 @@ test('the trail is carried through a second compaction, merged and bounded', { s
     const second = scanForTrail(w.session, state)!
     assert.match(second, /src\/checkout\.ts/, 'an earlier file is still listed')
     assert.match(second, /src\/file3\.ts/, 'a later file is added')
-    assert.match(second, /npm test -- checkout \(failed\)/)
-    assert.match(second, /make build \(failed\)/)
+    assert.match(second, /failed: npm test -- checkout/)
+    assert.match(second, /failed: make build/)
     assert.ok(second.split('\n').length < 60)
   } finally {
     await w.ctx.fiber.dispose()
@@ -156,6 +202,27 @@ test('text that only looks like a trail note is not one: it neither settles what
   } finally {
     await w.ctx.fiber.dispose()
   }
+})
+
+test('different redacted commands keep their own failure status through carry-forward', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean; command?: string }>()
+  const call = (id: string, command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name: 'bash', arguments: JSON.stringify({ command }) }] })
+  const result = (id: string, isError: boolean) => ({ role: 'tool', toolCallId: id, isError, source: { kind: 'tool', name: 'bash' }, content: [{ type: 'text', text: 'x' }] })
+  noteMessage(trail, call('ok', 'sshpass -p hunter22 ssh one'), calls)
+  noteMessage(trail, result('ok', false), calls)
+  noteMessage(trail, call('bad', 'sshpass -p correcthorse ssh two'), calls)
+  noteMessage(trail, result('bad', true), calls)
+
+  const note = renderTrail(trail)
+  const lines = note.split('\n').filter(line => line.includes('[redacted]'))
+  assert.equal(lines.length, 2)
+  assert.equal(lines.filter(line => line.startsWith('- failed:')).length, 1)
+  assert.ok(!note.includes('hunter22') && !note.includes('correcthorse'))
+
+  const carried = emptyTrail()
+  parseTrail(note, carried)
+  assert.equal(renderTrail(carried), note, 'carry-forward preserves the two independent statuses')
 })
 
 test('a chat seen for the first time is not handed a trail for a compaction from an earlier turn', { skip }, async () => {
@@ -238,9 +305,9 @@ test('a reused call id gives its failure to the invocation that produced it', ()
   noteMessage(trail, call('bash', 'npm test'), calls, resulted, settled)
   noteMessage(trail, result(true), calls, resulted, settled)
   const note = renderTrail(trail)
-  assert.match(note, /npm test \(failed\)/, 'the failing invocation is marked')
-  assert.match(note, /npm run lint$|npm run lint\n/m, 'the successful one is not marked failed')
-  assert.doesNotMatch(note, /npm run lint \(failed\)/, 'the earlier command does not inherit the later failure')
+  assert.match(note, /failed: npm test/, 'the failing invocation is marked')
+  assert.match(note, /ok: npm run lint(?:$|\n)/m, 'the successful one is not marked failed')
+  assert.doesNotMatch(note, /failed: npm run lint/, 'the earlier command does not inherit the later failure')
 })
 
 test('two compactions before delivery are merged into one note', { skip }, async () => {
