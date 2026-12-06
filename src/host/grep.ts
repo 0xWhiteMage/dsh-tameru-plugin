@@ -1,3 +1,4 @@
+import { createContext, Script } from 'node:vm'
 import { textOnly } from './messages.ts'
 import { codePointPrefix, listItems } from './originals.ts'
 import type { SessionLike } from './shorten.ts'
@@ -8,8 +9,7 @@ const GREP_PATTERN_CHARS = 120
 const GREP_LINE_SCAN = 600
 const GREP_LINE_SHOW = 300
 const GREP_BUDGET_MS = 1500
-// Check the clock often enough that an expensive but accepted regex cannot run hundreds of lines past the budget.
-const GREP_BUDGET_LINES = 8
+// Run the scan itself with a hard deadline: `RegExp.test` cannot otherwise be interrupted once it starts.
 const BRACE_QUANTIFIER = /^\{(\d+)(?:,(\d*))?\}/
 // A `{n,m}` atom is optional when `n` is 0 and variable-length when `m - n` is large: enough of either
 // partitions a run of matching characters inside one `test` the deadline cannot interrupt.
@@ -20,9 +20,10 @@ const VARIABLE_BRACE_LIMIT = 6
 
 /**
  * True for a regular expression the search will not run: one that can backtrack catastrophically (a back-reference, a look-around,
- * a repeated group that holds a repeat or an alternation), that has more than two unbounded repeats, or that has more than three
+ * a repeated group that holds a repeat or an alternation), that has more than two unbounded repeats, that has more than three
  * optional parts (`a?a?a?a?b` partitions a run of `a`s polynomially in the line's length, and the deadline cannot interrupt one
- * `test`). The pattern comes from the model and the search runs inside the Harness, so the check is conservative; a refused
+ * `test`), or that adds another variable-width slot between two unbounded repeats (`a*a{0,10}a*b` measured seconds on one full
+ * scan line). The pattern comes from the model and the search runs inside the Harness, so the check is conservative; a refused
  * pattern can be written as a literal.
  */
 /** True when `pattern[at]` is escaped — an odd run of backslashes in front of it. */
@@ -108,7 +109,10 @@ export function riskyPattern(pattern: string): boolean {
       }
     }
   }
-  return unbounded > 2 || optionals > 3 || variableBraces > VARIABLE_BRACE_LIMIT
+  // Two open slots already split one matching run; a third variable-width slot between or beside them multiplies the split count
+  // inside a single `test`, while one open slot beside narrow ranges stays measurably cheap enough for the line budget.
+  const mixedOpenRun = unbounded >= 2 && optionals + variableBraces > 0
+  return unbounded > 2 || optionals > 3 || variableBraces > VARIABLE_BRACE_LIMIT || mixedOpenRun
 }
 
 export type GrepResult = { ok: true; text: string; matches: number; shown: number } | { ok: false; reason: string }
@@ -120,7 +124,7 @@ const escapeLiteral = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]
  * pattern is a regular expression (refused when `riskyPattern`). Lines are matched up to 600 characters and shown up to 300; at most
  * `max` lines come back (200 at most), and the search stops after 1.5 seconds. Only results Tameru shortened can be searched.
  */
-export function grepOriginal(session: SessionLike, ref: number, pattern: string, options: { literal?: boolean; ignoreCase?: boolean; max?: number } = {}): GrepResult {
+export function grepOriginal(session: SessionLike, ref: number, pattern: string, options: { literal?: boolean; ignoreCase?: boolean; max?: number; budgetMs?: number } = {}): GrepResult {
   if (!Number.isInteger(ref) || ref < 0) return { ok: false, reason: 'the reference must be a whole number' }
   if (typeof pattern !== 'string' || pattern === '' || codePointPrefix(pattern, GREP_PATTERN_CHARS + 1).count > GREP_PATTERN_CHARS) return { ok: false, reason: `the pattern must be 1 to ${GREP_PATTERN_CHARS} characters` }
   const item = listItems(session).find(candidate => candidate.ref === ref)
@@ -138,21 +142,25 @@ export function grepOriginal(session: SessionLike, ref: number, pattern: string,
   }
   const cap = Math.max(1, Math.min(Number.isInteger(options.max) ? options.max! : DEFAULT_GREP_MATCHES, MAX_GREP_MATCHES))
   const lines = textOnly(session.eventAt(ref)!.data.message!)!.split('\n')
+  const budgetMs = Math.max(1, Math.floor(options.budgetMs ?? GREP_BUDGET_MS))
   const started = Date.now()
-  const out: string[] = []
-  let matches = 0
+  const matchedIndexes: number[] = []
+  const counter = { count: 0 }
+  const testScan = new Script('for (position = 0; position < lines.length; position++) { const line = lines[position]; if (matcher.test(cprefix(line, scanLimit).text)) { counter.count++; if (results.length < cap) results.push(position) } }')
+  const matcherContext = createContext({ matcher, lines, results: matchedIndexes, counter, cap, position: 0, scanLimit: GREP_LINE_SCAN, cprefix: codePointPrefix })
   let stopped = false
-  for (let i = 0; i < lines.length; i++) {
-    if (i % GREP_BUDGET_LINES === GREP_BUDGET_LINES - 1 && Date.now() - started > GREP_BUDGET_MS) {
-      stopped = true
-      break
-    }
-    const line = lines[i]!
-    if (!matcher.test(codePointPrefix(line, GREP_LINE_SCAN).text)) continue
-    matches++
-    const shown = codePointPrefix(line, GREP_LINE_SHOW)
-    if (out.length < cap) out.push(`${i + 1}: ${shown.truncated ? `${shown.text}…` : shown.text}`)
+  try {
+    testScan.runInContext(matcherContext, { timeout: Math.max(1, budgetMs - (Date.now() - started)) })
+  } catch {
+    stopped = true
   }
-  const note = `[${matches} matching line${matches === 1 ? '' : 's'}${stopped ? ` so far (the search stopped after ${GREP_BUDGET_MS} ms)` : ''} of ${lines.length}${matches > out.length ? `; the first ${out.length} are shown, narrow the pattern or read a window with offset` : ''}]`
+  const matches = counter.count
+  const out: string[] = []
+  for (const index of matchedIndexes) {
+    const line = lines[index]!
+    const shown = codePointPrefix(line, GREP_LINE_SHOW)
+    if (out.length < cap) out.push(`${index + 1}: ${shown.truncated ? `${shown.text}…` : shown.text}`)
+  }
+  const note = `[${matches} matching line${matches === 1 ? '' : 's'}${stopped ? ` so far (the search stopped after ${budgetMs} ms)` : ''} of ${lines.length}${matches > out.length ? `; the first ${out.length} are shown, narrow the pattern or read a window with offset` : ''}]`
   return { ok: true, text: out.length ? `${out.join('\n')}\n\n${note}` : note, matches, shown: out.length }
 }

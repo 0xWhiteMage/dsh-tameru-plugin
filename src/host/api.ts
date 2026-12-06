@@ -111,6 +111,11 @@ export async function handleApi(endpoint: string, payload: unknown, env: ApiEnv)
         const result = env.pins.add(sessionId, body.text)
         return result.ok ? { ok: true, pins: result.pins } : fail(result.reason)
       }
+      case 'restore-pin': {
+        if (typeof body.text !== 'string') return fail('some text is needed')
+        const result = env.pins.restore(sessionId, body.text, typeof body.position === 'number' ? body.position : NaN)
+        return result.ok ? { ok: true, pins: result.pins } : fail(result.reason)
+      }
       case 'unpin': {
         const result = env.pins.remove(sessionId, typeof body.position === 'number' ? body.position : NaN)
         return result.ok ? { ok: true, pins: result.pins } : fail(result.reason)
