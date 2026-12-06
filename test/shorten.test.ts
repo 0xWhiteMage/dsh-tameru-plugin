@@ -212,6 +212,13 @@ test('the query names the tool call and the user task, and is bounded', () => {
   assert.match(query, /bash \{"command":"grep 502 nginx\.log"\}/)
   assert.match(query, /checkout fail at 02:17/)
   assert.ok(buildQuery(messages, 2, 'c1', 20).length <= 20)
+  const astral: any[] = [
+    { seq: 1, message: { role: 'user', content: [{ type: 'text', text: 'u'.repeat(19) + '😀tail' }] } },
+    { seq: 2, message: { role: 'tool', content: [{ type: 'text', text: 'x' }], toolCallId: 'missing' } },
+  ]
+  const bounded = buildQuery(astral, 1, 'missing', 20)
+  assert.equal(Array.from(bounded).length, 20)
+  assert.ok(bounded.includes('😀'), 'the fallback query does not split the astral character at its cap')
   assert.equal(hasSpillNotice('a (Omitted 5 bytes. Full formatted result stored at: /x. y)'), true)
   assert.equal(hasSpillNotice('plain'), false)
 })
