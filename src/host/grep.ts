@@ -20,9 +20,10 @@ const VARIABLE_BRACE_LIMIT = 6
 
 /**
  * True for a regular expression the search will not run: one that can backtrack catastrophically (a back-reference, a look-around,
- * a repeated group that holds a repeat or an alternation), that has more than two unbounded repeats, or that has more than three
+ * a repeated group that holds a repeat or an alternation), that has more than two unbounded repeats, that has more than three
  * optional parts (`a?a?a?a?b` partitions a run of `a`s polynomially in the line's length, and the deadline cannot interrupt one
- * `test`). The pattern comes from the model and the search runs inside the Harness, so the check is conservative; a refused
+ * `test`), or that adds another variable-width slot between two unbounded repeats (`a*a{0,10}a*b` measured seconds on one full
+ * scan line). The pattern comes from the model and the search runs inside the Harness, so the check is conservative; a refused
  * pattern can be written as a literal.
  */
 /** True when `pattern[at]` is escaped — an odd run of backslashes in front of it. */
@@ -108,7 +109,10 @@ export function riskyPattern(pattern: string): boolean {
       }
     }
   }
-  return unbounded > 2 || optionals > 3 || variableBraces > VARIABLE_BRACE_LIMIT
+  // Two open slots already split one matching run; a third variable-width slot between or beside them multiplies the split count
+  // inside a single `test`, while one open slot beside narrow ranges stays measurably cheap enough for the line budget.
+  const mixedOpenRun = unbounded >= 2 && optionals + variableBraces > 0
+  return unbounded > 2 || optionals > 3 || variableBraces > VARIABLE_BRACE_LIMIT || mixedOpenRun
 }
 
 export type GrepResult = { ok: true; text: string; matches: number; shown: number } | { ok: false; reason: string }
