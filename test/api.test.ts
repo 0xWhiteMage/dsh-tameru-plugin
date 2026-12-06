@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -217,6 +217,22 @@ test('only what the user changed in the panel is saved: the profile\'s values ar
   }
 })
 
+test('panel pin undo restores the old position through the restore route', { skip }, async () => {
+  const p = await panel({ steps: 0 })
+  try {
+    mkdirSync(join(p.home, 'tameru'), { recursive: true })
+    writeFileSync(join(p.home, 'tameru', 'pins.json'), JSON.stringify({ version: 1, chats: { [p.sessionId]: { pins: ['one', 'two', 'three', 'four', 'five', 'six'], updated: 1 } } }))
+    assert.deepEqual((await p.call('state')).pins, ['one', 'two', 'three', 'four', 'five'])
+    assert.deepEqual((await p.call('unpin', { position: 2 })).pins, ['one', 'three', 'four', 'five', 'six'])
+    const restored = await p.call('restore-pin', { text: 'two', position: 2 })
+    assert.deepEqual(restored, { ok: true, pins: ['one', 'two', 'three', 'four', 'five'] })
+    assert.deepEqual((await p.call('state')).pins, ['one', 'two', 'three', 'four', 'five'])
+    assert.deepEqual(JSON.parse(readFileSync(join(p.home, 'tameru', 'pins.json'), 'utf8')).chats[p.sessionId].pins, ['one', 'two', 'three', 'four', 'five', 'six'])
+  } finally {
+    await p.close()
+  }
+})
+
 test('the route turns away requests another site could make: no origin header, no JSON content type, or marked cross-site', { skip }, async () => {
   const p = await panel()
   try {
@@ -250,7 +266,7 @@ test('refuseRequest accepts only a same-origin JSON request, and refuses a missi
   assert.equal(refuseRequest(headers({ 'content-type': 'application/json', 'sec-fetch-site': 'weird' }))?.status, 403)
 })
 
-test('a settings patch that is present but not an object is refused, not silently ignored', async () => {
+test('a settings patch that is present but not an object is refused, not silently ignored', { skip }, async () => {
   // An array used to return `ok: true` and change nothing, which reads to a caller as a successful save.
   const p = await panel()
   try {
