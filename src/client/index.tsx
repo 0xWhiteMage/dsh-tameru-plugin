@@ -3,7 +3,7 @@
 // move. The rules are docs/PLUGIN-UI.md in the engine repository, shared with the Hermes plugin. Every class is `tameru-*`.
 import { createPortal } from 'react-dom'
 import { Component, useCallback, useEffect, useRef, useState } from 'react'
-import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab, type Json, type StrengthId, type TabId } from './model.ts'
+import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab, type Json, type StrengthId, type TabId, pinChars } from './model.ts'
 import { copy, type Copy } from './text.ts'
 import { Drawn, Fragment, Icon, Ring, Tip, focusables, h, useAnchor, useDismiss } from './ui.ts'
 
@@ -98,7 +98,7 @@ const STYLE = `
 .tameru-pin .tameru-ib:hover { color: var(--t-error); }
 .tameru-add { display: flex; align-items: center; gap: 4px; margin-top: 6px; position: relative; }
 .tameru-add input { flex: 1; min-width: 0; font: inherit; color: var(--t-fg1); background: var(--t-hover); border: 0; border-radius: 999px; min-height: 28px; padding: 0 12px; } .tameru-add input::placeholder { color: var(--t-fg3); }
-.tameru-count { position: absolute; right: 40px; font-size: var(--t-fs-s); color: var(--t-fg3); font-variant-numeric: tabular-nums; }
+.tameru-count { position: absolute; right: 40px; font-size: var(--t-fs-s); color: var(--t-fg3); font-variant-numeric: tabular-nums; } .tameru-count.problem { color: var(--t-error); }
 .tameru-undo { display: flex; align-items: center; gap: 4px; margin: 4px 8px; color: var(--t-fg3); }
 .tameru-undo button { text-decoration: underline; text-underline-offset: 2px; padding: 2px 6px; min-height: 24px; border-radius: 6px; } .tameru-undo button:hover { color: var(--t-fg1); }
 .tameru-menu { display: block; padding: 0; overflow-y: auto; container-type: inline-size; }
@@ -270,7 +270,10 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
     if (r.ok) { refresh(); return }
     onProblem(String(r.error))
   }
-  const submit = async () => { if (await add(text)) { setText(''); document.getElementById('tameru-pin-input')?.focus() } }
+  const chars = pinChars(text)
+  const over = max !== undefined && chars > max
+  const submit = async () => { if (!over && await add(text)) { setText(''); document.getElementById('tameru-pin-input')?.focus() } }
+
   const remove = async (position: number, value: string) => {
     const r = await call('unpin', { sessionId, position }).catch(() => ({ ok: false, error: t.unreachable }))
     if (!r.ok) { onProblem(String(r.error)); return }
@@ -287,10 +290,10 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
     removed !== null ? h('div', { className: 'tameru-undo', role: 'status' }, t.removed, h('button', { type: 'button', onClick: () => { const value = removed; setRemoved(null); void restore(value) } }, t.undo)) : null,
     full ? h('div', { className: 'tameru-line' }, t.pinsLimit(pins.length, limit!))
       : h('div', { className: 'tameru-add' },
-          h('input', { id: 'tameru-pin-input', type: 'text', value: text, maxLength: max, placeholder: t.pinPlaceholder, 'aria-label': t.pinPlaceholder, onChange: (e: any) => setText(e.target.value),
+          h('input', { id: 'tameru-pin-input', type: 'text', value: text, placeholder: t.pinPlaceholder, 'aria-label': t.pinPlaceholder, onChange: (e: any) => setText(e.target.value),
             onKeyDown: (e: any) => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) { e.preventDefault(); void submit() } } }),
-          max !== undefined && text.length >= max * 0.8 ? h('span', { className: 'tameru-count' }, `${text.length}/${max}`) : null,
-          h(IconButton, { icon: 'plus', label: t.pinPlaceholder, disabled: busy || !text.trim(), onClick: () => void submit() })),
+          max !== undefined && chars >= max * 0.8 ? h('span', { className: over ? 'tameru-count problem' : 'tameru-count' }, `${chars}/${max}`) : null,
+          h(IconButton, { icon: 'plus', label: t.pinPlaceholder, disabled: busy || !text.trim() || over, onClick: () => void submit() })),
     h('div', { className: 'tameru-line', style: { margin: '6px 8px 0' } }, t.pinsWarning))
 }
 
