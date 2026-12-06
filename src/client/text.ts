@@ -16,6 +16,27 @@ const LOCAL: Record<Language, {
   loading: string
   customName: string
   customLine: string
+  customize: string
+  customizeLine: string
+  active: string
+  tabSettings: string
+  settings: {
+    intro: string
+    shortening: string
+    shorteningLine: string
+    channel: string
+    channelLine: string
+    policy: string
+    policyLine: string
+    policyBetaOnly: string
+    gate: string
+    gateSlider: string
+    gateLine: string
+    apply: string
+    reset: string
+    resetLine: string
+    invalid: string
+  }
   trimmed: string
   waitingTip: string
   restoredTip: string
@@ -33,7 +54,28 @@ const LOCAL: Record<Language, {
     tabs: 'Tameru sections',
     loading: '…',
     customName: 'Custom',
-    customLine: 'A gate or policy outside these four, set in your Tameru settings or by the beta channel. Kept as set.',
+    customLine: 'The current policy or gate does not match a preset.',
+    customize: 'Customize',
+    customizeLine: 'Set the channel, policy and confidence gate directly.',
+    active: 'Active',
+    tabSettings: 'Strength',
+    settings: {
+      intro: 'Custom comes from the channel, policy or confidence gate in force. Changes apply to every chat.',
+      shortening: 'Shortening',
+      shorteningLine: 'When off, Tameru stays visible but does not shorten outputs.',
+      channel: 'Channel',
+      channelLine: 'stable always uses every-step. beta uses the policy below.',
+      policy: 'When to act',
+      policyLine: 'The policy is used only on beta. every-step is the tested stable behaviour.',
+      policyBetaOnly: 'Beta only. Stable always uses every-step.',
+      gate: 'Confidence gate',
+      gateSlider: 'Confidence gate slider',
+      gateLine: 'From 0 to 1. Values outside Less, Normal and More show Custom.',
+      apply: 'Apply',
+      reset: 'Reset overrides',
+      resetLine: 'Reset removes these panel overrides; profile settings can still apply.',
+      invalid: 'Enter a confidence gate from 0 to 1.',
+    },
     trimmed: 'The Harness has also trimmed this one.',
     waitingTip: 'Waiting for the next step.',
     restoredTip: 'In full for a few replies.',
@@ -59,7 +101,28 @@ const LOCAL: Record<Language, {
     tabs: 'Tameru 分区',
     loading: '…',
     customName: '自定义',
-    customLine: '不属于这四档的门槛或策略，来自你的 Tameru 设置或测试版通道。按原样保留。',
+    customLine: '当前策略或门槛与预设档位不一致。',
+    customize: '自定义',
+    customizeLine: '直接设置通道、策略和置信门槛。',
+    active: '当前',
+    tabSettings: '强度',
+    settings: {
+      intro: '自定义来自当前生效的通道、策略或置信门槛。更改会应用到每个对话。',
+      shortening: '缩短',
+      shorteningLine: '关闭后 Tameru 仍可见，但不会缩短输出。',
+      channel: '通道',
+      channelLine: 'stable 总是使用 every-step。beta 使用下面的策略。',
+      policy: '何时执行',
+      policyLine: '策略只在 beta 通道使用。every-step 是已测试的稳定行为。',
+      policyBetaOnly: '仅 beta 通道可用。stable 总是使用 every-step。',
+      gate: '置信门槛',
+      gateSlider: '置信门槛滑块',
+      gateLine: '范围 0 到 1。不在较少、正常和较多的数值会显示为自定义。',
+      apply: '应用',
+      reset: '重置覆盖项',
+      resetLine: '重置会移除这些面板覆盖项；配置文件中的设置仍可能生效。',
+      invalid: '请输入 0 到 1 的置信门槛。',
+    },
     trimmed: 'Harness 也已裁剪这一条。',
     waitingTip: '等待下一步。',
     restoredTip: '在接下来几次回复中完整显示。',
@@ -144,6 +207,11 @@ export function build(language: Language) {
     loadMore: say(v.actions.loadMore),
     tabShortened: say(v.views.tabShortened),
     tabPins: say(v.views.tabPins),
+    tabSettings: local.tabSettings,
+    customize: local.customize,
+    customizeLine: local.customizeLine,
+    active: local.active,
+    settings: local.settings,
     aiSees: say(v.views.aiSees),
     original: say(v.views.original),
     characters: say(v.views.characters),

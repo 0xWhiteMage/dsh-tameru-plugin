@@ -59,6 +59,15 @@ test('riskyPattern refuses a run of wide bounded repeats, which partitions a lin
   for (const fine of ['a{0,10}a{0,10}a{0,10}a{0,10}b', 'a{1,3}b{2,4}c{0,5}d{1,11}', '\\d{1,2}/\\d{1,2}/\\d{4}', 'a{0,}b', 'a{0,10}'.repeat(6) + 'b']) assert.equal(riskyPattern(fine), false, fine)
 })
 
+test('riskyPattern refuses another variable-width slot beside two open repeats', () => {
+  // Measured on one 600-character scan line on this host: `a*a{0,10}a*b` about 2.9 s, `a*a{0,2}a*b` about 0.8 s,
+  // and `a*a?a*a?b` about 1.0 s. The clock is checked only between lines, so even one such line overshoots the search budget.
+  for (const risky of ['a*a{0,10}a*b', 'a*a{0,2}a*b', 'a*a?a*a?b', 'a?a*a*b', 'a*a{1,10}a*b']) assert.equal(riskyPattern(risky), true, risky)
+  // Two open repeats are a documented usability tradeoff (`.*needle.*`), and one open repeat beside a narrow range or an
+  // optional stays allowed; optional-only runs keep their separate three-slot cap.
+  for (const fine of ['a*a*b', '.*needle.*', 'a*a{0,10}b', 'a*a?b', 'a?a?a?b']) assert.equal(riskyPattern(fine), false, fine)
+})
+
 test('grep returns the matching lines of the original with their line numbers', { skip }, async () => {
   const { w, ref } = await shortenedChat()
   const lines = original(w, ref).split('\n')
@@ -89,7 +98,7 @@ test('grep reads only what Tameru shortened and refuses bad or dangerous pattern
   await assert.rejects(tool.execute({ reference: ref, grep: '' }, exec), /the pattern must be/)
   await assert.rejects(tool.execute({ reference: ref, grep: 'x'.repeat(121) }, exec), /the pattern must be/)
   await assert.rejects(tool.execute({ reference: ref, grep: '(' }, exec), /not a valid regular expression/)
-  for (const risky of ['(a+)+$', '(.*a){20}', '(?:a|aa)+b', '(x)\\1', '(?=a)a', 'a*b*c*d*e*f', '(a?b?)+x', '(a?)+x', '(colou?r)+']) {
+  for (const risky of ['(a+)+$', '(.*a){20}', '(?:a|aa)+b', '(x)\\1', '(?=a)a', 'a*b*c*d*e*f', '(a?b?)+x', '(a?)+x', '(colou?r)+', 'a*a{0,10}a*b']) {
     await assert.rejects(tool.execute({ reference: ref, grep: risky }, exec), /can run very long/, risky)
     assert.equal(riskyPattern(risky), true)
   }
@@ -99,27 +108,82 @@ test('grep reads only what Tameru shortened and refuses bad or dangerous pattern
   assert.match(literal, /\[0 matching lines/)
 })
 
-test('grep checks its time budget every few lines instead of hundreds later', () => {
-  const lines = Array.from({ length: 20 }, (_, i) => `filler ${i}`)
-  lines[15] = 'needle after the first budget check'
+test('grep stops an accepted pattern when the scan crosses its hard deadline', () => {
+  // The static guard accepts this mix, but one 600-character run of `a`s made one uninterruptible test take
+  // hundreds of milliseconds. The VM deadline stops the scan while preserving matches already found.
+  const pattern = 'a*a{0,10}a{0,10}b'
+  assert.equal(riskyPattern(pattern), false)
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const lines = ['ab before the expensive line', ...Array.from({ length: 9 }, () => 'filler'), 'a'.repeat(600)]
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message(lines.join('\n')) } },
+    { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
+  ]
+  const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  const started = Date.now()
+  const found = grepOriginal(session, 0, pattern, { budgetMs: 25 })
+  assert.ok(Date.now() - started < 1000)
+  assert.equal(found.ok, true)
+  if (found.ok) {
+    assert.equal(found.matches, 1)
+    assert.match(found.text, /1: ab before the expensive line/)
+    assert.match(found.text, /stopped after 25 ms/)
+  }
+})
+
+test('grep still reaches matches late in long literal output', () => {
+  // 20,000 short lines made per-line or small-batch watchdog implementations spend much of the search budget on
+  // VM overhead alone. One bounded scan keeps the hard deadline without losing late literal matches.
+  const lines = Array.from({ length: 20_000 }, () => 'filler')
+  lines[19_999] = 'needle at the end'
   const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
   const events = [
     { seq: 0, type: 'tool/result', data: { message: message(lines.join('\n')) } },
     { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
   ]
   const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
-  const realNow = Date.now
-  let calls = 0
-  Date.now = () => calls++ === 0 ? 0 : 2000
-  try {
-    const found = grepOriginal(session, 0, 'needle')
-    assert.equal(found.ok, true)
-    if (found.ok) {
-      assert.equal(found.matches, 0)
-      assert.match(found.text, /stopped after 1500 ms/)
-    }
-  } finally {
-    Date.now = realNow
+  const found = grepOriginal(session, 0, 'needle', { literal: true })
+  assert.equal(found.ok, true)
+  if (found.ok) {
+    assert.equal(found.matches, 1)
+    assert.match(found.text, /20000: needle at the end/)
+    assert.doesNotMatch(found.text, /stopped/)
+  }
+})
+
+test('grep counts dense matches while retaining only the displayed indexes', () => {
+  const lines = Array.from({ length: 20_000 }, () => 'hit dense output')
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message(lines.join('\n')) } },
+    { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
+  ]
+  const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  const found = grepOriginal(session, 0, 'hit', { literal: true, max: 3 })
+  assert.equal(found.ok, true)
+  if (found.ok) {
+    assert.equal(found.matches, 20_000)
+    assert.equal(found.shown, 3)
+    assert.match(found.text, /^1: hit dense output\n2: hit dense output\n3: hit dense output\n/)
+    assert.match(found.text, /\[20000 matching lines of 20000; the first 3 are shown/)
+    assert.doesNotMatch(found.text, /^4: /m)
+  }
+})
+
+test('grep stops a long scan at the search deadline', () => {
+  const lines = Array.from({ length: 20_000 }, () => 'filler')
+  lines[19_999] = 'needle after the deadline'
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message(lines.join('\n')) } },
+    { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
+  ]
+  const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  const found = grepOriginal(session, 0, 'needle', { budgetMs: 1 })
+  assert.equal(found.ok, true)
+  if (found.ok) {
+    assert.equal(found.matches, 0)
+    assert.match(found.text, /stopped after 1 ms/)
   }
 })
 

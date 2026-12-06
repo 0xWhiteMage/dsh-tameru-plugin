@@ -308,6 +308,12 @@ export interface PassContext {
 /** How many candidates the background worker is asked about per pass (largest first). */
 export const PRECOMPUTE_MAX = 8
 
+/** Remember one precomputed extract, bounding the per-chat cache to one background batch. Entries are promises whose resolved extracts can be large. */
+export function rememberExtract(cache: Map<string, Promise<CompressResult | undefined>>, key: string, promise: Promise<CompressResult | undefined>): void {
+  cache.set(key, promise)
+  while (cache.size > PRECOMPUTE_MAX) cache.delete(cache.keys().next().value!)
+}
+
 /** What kind of moment a pass acted at. `forecast` and `cold` are reserved for the planned event detection and are not emitted yet. */
 export type PassEventType = 'trigger' | 'forecast' | 'every-step' | 'cold' | 'none'
 
@@ -434,13 +440,13 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
     let fired = 0
     for (const candidate of candidates) {
       if (fired >= PRECOMPUTE_MAX) break
-      const key = itemKey(candidate.seq, candidate.text.length)
+      const key = itemKey(candidate.seq, codePointLength(candidate.text))
       if (codePointLength(candidate.text) > TOO_LARGE_CHARS || pass.extractCache.has(key) || pass.declined?.has(key)) continue
       const request: CompressRequest = v2
         ? { text: candidate.text, query: buildQuery(lookup, candidate.index, candidate.callId), preset: ENGINE_PRESET, anchorErrors: ANCHOR_ERRORS, redactSecrets: REDACT_SECRETS, queryParts: queryPartsFor(lookup, candidate.index, candidate.callId), policy: policyOf(options) }
         : { text: candidate.text, query: buildQuery(lookup, candidate.index, candidate.callId), minSavingsRatio: LEGACY_MIN_SAVINGS }
       if (overWireCap(request)) continue // the inline pass writes the too_large header instead of a miss
-      pass.extractCache.set(key, bg.compress(request))
+      rememberExtract(pass.extractCache, key, bg.compress(request))
       fired++
     }
   }
@@ -459,7 +465,7 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
   for (const candidate of candidates) {
     if (late || calls >= options.maxPerPass || Date.now() > deadline || pass.signal?.aborted) break
     await (async () => {
-      const key = itemKey(candidate.seq, candidate.text.length)
+      const key = itemKey(candidate.seq, codePointLength(candidate.text))
       if (pass.declined?.has(key)) {
         answered++
         return
