@@ -26,9 +26,11 @@ jobs:
       - name: Download the harness extract for the pinned Harness
         run: |
           pin="$(cat DSH_PIN)"
-          gh release download "harness-$pin" --repo "$GITHUB_REPOSITORY" -p "harness-$pin.tar.gz" -O /tmp/harness.tar.gz --clobber
+          gh release download "harness-$pin" --repo "$GITHUB_REPOSITORY" -p "harness-$pin.tar.gz" --dir /tmp --clobber
+          # the asset can be re-uploaded in place, so the accepted bytes are pinned per commit
+          (cd /tmp && sha256sum -c "$GITHUB_WORKSPACE/DSH_PIN.sha256")
           mkdir -p dev
-          tar -xzf /tmp/harness.tar.gz -C dev
+          tar -xzf "/tmp/harness-$pin.tar.gz" -C dev
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
