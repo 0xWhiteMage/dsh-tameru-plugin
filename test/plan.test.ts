@@ -251,6 +251,33 @@ test('a fail-open answer longer than the original is not sent as a candidate, so
   await w.ctx.fiber.dispose()
 })
 
+test('a worker reason cap counts astral characters whole', { skip }, async () => {
+  const { w } = await planSession()
+  const astralReason = 'x'.repeat(54) + '😀tail'
+  const client: PlanClient = {
+    speaksV2: async () => true,
+    speaksV3: async () => true,
+    compress: async () => ({ ...extractBody, dropped: [] } as any),
+    plan: async request => ({
+      event: 'trigger',
+      hostMode: 'prune',
+      acted: true,
+      gate: 'acted',
+      actions: request.items.map(item => ({ id: item.id, event: 'trigger', action: 'stub', reason: astralReason, pHat: null, V: null, L: null })) as PlanReply['actions'],
+      predictedCharsAfter: 0,
+      predictedCharsStock: 0,
+      predictedV: 0,
+      predictedL: 0,
+    }),
+  }
+  const reasons: Record<string, number> = {}
+  const outcome = await planPass(base(w, { client, activationTokens: 1, reasons }))
+  assert.equal(outcome.kind, 'applied')
+  const key = Object.keys(reasons).find(candidate => candidate.startsWith('stub:'))
+  assert.ok(key?.includes('😀'), 'the astral character at the reason cap stays whole')
+  await w.ctx.fiber.dispose()
+})
+
 test('the real engine covers the whole cut set at the trigger', { skip }, async () => {
   const { w } = await planSession()
   const client = newClient()
