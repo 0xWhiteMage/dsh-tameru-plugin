@@ -122,6 +122,20 @@ test('the viewer pages the original independently of the shown result, and canno
   assert.deepEqual(await request('state', { sessionId: 'closed' }), { ok: true, live: false, version: 'test' })
 })
 
+test('the viewer pages shown text on code-point boundaries', async () => {
+  const { request, session } = panel()
+  const unicode = SHORTENED_PREFIX + 'the original]\n' + 'a'.repeat(2961) + '😀tail'
+  session.eventAt(2)!.data.message!.content = [{ type: 'text', text: unicode }]
+  const first = await request('view', { ref: 1, which: 'shown', offset: 0 })
+  assert.equal(first.ok, true)
+  if (first.ok) {
+    assert.match(String(first.text), /😀/)
+    assert.doesNotMatch(String(first.text), /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|[\uDC00-\uDFFF](?<![\uD800-\uDBFF].)/)
+    assert.equal(first.end, 3000)
+    assert.equal(first.total, [...unicode].length)
+  }
+})
+
 test('a queued keep waits through compaction but applies with shortening off; unkeep restores the exact shorter output', async () => {
   const { env, request, session } = panel()
   session.append('turn/start', {})
