@@ -114,7 +114,9 @@ interface PlannedItem {
 export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
   const { session, meter, client, stockPruner: config } = pass
   if (pass.signal?.aborted) return { kind: 'skipped', reason: 'aborted' }
-  if ((await client.speaksV3?.()) !== true) return { kind: 'skipped', reason: 'engine_unavailable' }
+  const started = Date.now()
+  const remaining = () => Math.max(0, PASS_BUDGET_MS - (Date.now() - started))
+  if ((await client.speaksV3?.(remaining())) !== true) return { kind: 'skipped', reason: 'engine_unavailable' }
   const measurement = meter.measure(session, pass.header)
   if (measurement.totalTokens < pass.activationTokens) return { kind: 'skipped', reason: 'below_activation' }
   if (compactionOpen(session)) return { kind: 'skipped', reason: 'compaction_open' }
@@ -128,7 +130,18 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
   const MAX_REASON_KEYS = 40
   const note = (reason: string): void => {
     if (!pass.reasons) return
-    const key = reason.length > MAX_REASON_CHARS ? `${reason.slice(0, MAX_REASON_CHARS)}…` : reason
+    let end = 0
+    let count = 0
+    let truncated = false
+    for (const char of reason) {
+      if (count >= MAX_REASON_CHARS) {
+        truncated = true
+        break
+      }
+      end += char.length
+      count++
+    }
+    const key = truncated ? `${reason.slice(0, end)}…` : reason
     if (pass.reasons[key] === undefined && Object.keys(pass.reasons).length >= MAX_REASON_KEYS) {
       pass.reasons['other'] = (pass.reasons['other'] ?? 0) + 1
       return
@@ -177,8 +190,6 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
   // candidates: an extract per cut item, longest first within the step's time budget; the rest stay `no_candidate` stubs
   const generation = session.surface.replaceGeneration
   const callId = (item: PlannedItem): string => item.message.toolCallId ?? item.message.source?.callId ?? ''
-  const started = Date.now()
-  const remaining = () => Math.max(0, PASS_BUDGET_MS - (Date.now() - started))
   // background extracts: the same candidates on the second worker (largest first); the fetch loop prefers what finished
   if (pass.bgClient && pass.extractCache) {
     const bg = pass.bgClient

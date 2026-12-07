@@ -6,9 +6,13 @@
 Run scripts/extract_harness.py first (needs an installed DeepSeek Harness at the pinned version — this script refuses
 to label an extract of any other version with the checkout's pin). Creates the harness-<pin> release when missing or
 replaces the asset in place. Needs gh authenticated with release write access.
+
+The asset may be re-uploaded in place, but CI accepts only the bytes named by the committed DSH_PIN.sha256
+(sha256sum format); this script rewrites that file for every upload — commit it with the pin change.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -53,6 +57,8 @@ def main() -> None:
     # name the workflow downloads, not a random temporary one.
     blob = Path(tempfile.mkdtemp()) / asset
     run(["tar", "-czf", str(blob), "-C", str(ROOT / "dev"), "harness"])
+    digest = hashlib.sha256(blob.read_bytes()).hexdigest()
+    (ROOT / "DSH_PIN.sha256").write_text(f"{digest}  {asset}\n", encoding="utf-8")
     exists = subprocess.run(["gh", "release", "view", tag, "--repo", REPO], capture_output=True)
     if exists.returncode != 0:
         run([
@@ -63,7 +69,7 @@ def main() -> None:
     else:
         # Replace just the asset: the release (and any working fixture) stays up throughout.
         run(["gh", "release", "upload", tag, str(blob), "--repo", REPO, "--clobber"])
-    print(f"uploaded {tag}/{asset}")
+    print(f"uploaded {tag}/{asset} - commit the updated DSH_PIN.sha256 ({digest[:12]}...) with it")
 
 
 if __name__ == "__main__":
