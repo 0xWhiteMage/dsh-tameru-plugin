@@ -271,7 +271,7 @@ test('hybrid: a row under the stock threshold in code points does not ride a cut
   // Under the unit mix-up it sat in `cuts` — the rung that skips the pay-back rule — and anchored
   // `firstCut`, sharing a rewrite the stock pruner does not perform.
   const { ctx } = pass(async () => ({ ...extract, confidence: DEFAULT_SHORTEN.minConfidence }))
-  ctx.options = { ...ctx.options, share: 1 }
+  ctx.options = { ...ctx.options, share: 1, minResultChars: 1 }
   ctx.trigger = { thresholdChars: 1500, cutChars: 4000, hybrid: true }
   const astral = '💥'.repeat(800)
   ctx.session.append = ctx.session.append // (type stays implicit)
@@ -289,7 +289,7 @@ test('an extract within the stock cut in code points is not declined on its UTF-
   const { ctx, events } = pass(async () => ({
     ...extract, text: '🔥'.repeat(60), confidence: DEFAULT_SHORTEN.minConfidence,
   }))
-  ctx.options = { ...ctx.options, share: 0 }
+  ctx.options = { ...ctx.options, share: 0, minResultChars: 1 }
   ctx.trigger = { thresholdChars: 10, cutChars: 170, hybrid: false }
   ctx.reasons = {}
   const astral = '💥'.repeat(600)

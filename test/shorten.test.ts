@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { EngineClient } from '../src/host/engine-client.ts'
 import { nodeWorkerSpawn } from '../src/host/process.ts'
-import { DEFAULT_SHORTEN, chooseBatch, findCandidates, shortenPass, type Entry, type Planned, type ReadyAnswer, type ShortenOptions } from '../src/host/shorten.ts'
+import { DEFAULT_SHORTEN, chooseBatch, findCandidates, shortenPass, shortenedText, tooLargeText, type Entry, type Planned, type ReadyAnswer, type ShortenOptions } from '../src/host/shorten.ts'
 import { alreadyShortened, buildQuery, hasSpillNotice, textOnly } from '../src/host/messages.ts'
 import { bigOutput, root, skip, world } from './helpers/harness.ts'
 
@@ -124,6 +124,19 @@ test('errors, already shortened, spilled and stock-pruned results are never touc
     { ...options, protectRecent: 1 },
   )
   assert.equal(found.length, 1, 'only the one plain old large result is eligible')
+})
+
+test('character thresholds and headers count astral characters whole', async () => {
+  const w = await world('unicode candidates')
+  const astral = '😀'.repeat(3000)
+  w.step({ name: 'bash', args: {} }, astral)
+  w.step({ name: 'bash', args: {} }, bigOutput('eligible'))
+  w.finish()
+  const entries = w.session.surface.nodes.map(seq => ({ seq, event: w.session.eventAt(seq)!, message: w.session.deriveEventMessage(w.session.eventAt(seq)!)! })) as Entry[]
+  const found = findCandidates(w.session, entries, { ...options, protectRecent: 0 })
+  assert.deepEqual(found.map(item => item.text), [bigOutput('eligible')])
+  assert.match(shortenedText('😀'.repeat(3000), '😀'.repeat(100), 1), /from 3,000 to 100 characters/)
+  assert.match(tooLargeText('😀'.repeat(3000), 1), /from 3,000 characters/)
 })
 
 test('a result too large for the engine is still a candidate — for the header, not the engine', { skip }, async () => {
