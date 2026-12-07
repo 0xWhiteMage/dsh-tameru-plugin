@@ -128,7 +128,18 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
   const MAX_REASON_KEYS = 40
   const note = (reason: string): void => {
     if (!pass.reasons) return
-    const key = reason.length > MAX_REASON_CHARS ? `${reason.slice(0, MAX_REASON_CHARS)}…` : reason
+    let end = 0
+    let count = 0
+    let truncated = false
+    for (const char of reason) {
+      if (count >= MAX_REASON_CHARS) {
+        truncated = true
+        break
+      }
+      end += char.length
+      count++
+    }
+    const key = truncated ? `${reason.slice(0, end)}…` : reason
     if (pass.reasons[key] === undefined && Object.keys(pass.reasons).length >= MAX_REASON_KEYS) {
       pass.reasons['other'] = (pass.reasons['other'] ?? 0) + 1
       return
