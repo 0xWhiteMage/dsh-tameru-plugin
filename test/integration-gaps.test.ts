@@ -79,6 +79,7 @@ test('share threshold rejects a rewrite before any events are appended and a low
     onLine(listener) { line = listener }, onExit() {}, kill() {},
     send(value) {
       const request = JSON.parse(value)
+      if (request.op === 'version') queueMicrotask(() => line(JSON.stringify({ id: request.id, ok: true, result: { engine_version: '1.9.0', protocol: 1, python: 'test' } })))
       if (request.op === 'compress') queueMicrotask(() => line(JSON.stringify({ id: request.id, ok: true, result: { text: 'ERROR preserved', fail_open: false, confidence: 1 } })))
     },
   }))
