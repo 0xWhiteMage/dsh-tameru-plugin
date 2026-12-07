@@ -40,6 +40,11 @@ function run(lines: string[], extraEnv: Record<string, string> = {}): Promise<{ 
 
 const files = (dir: string): string[] => readdirSync(dir, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => join(e.parentPath, e.name))
 
+test('the worker is always launched isolated: -I -B -S', () => {
+  // -I: no environment, no user site, no script dir on sys.path; -B: no bytecode; -S: no `site` at all.
+  assert.deepEqual([...WORKER_FLAGS], ['-I', '-B', '-S'])
+})
+
 test('the worker shortens a log, keeps the error, and says what the engine is', async () => {
   const { replies, home, code } = await run([
     JSON.stringify({ id: 1, op: 'version' }),
