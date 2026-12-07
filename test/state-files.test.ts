@@ -6,12 +6,21 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { filePins } from '../src/host/pins.ts'
 import { loadSaved, readSaved, writeSaved } from '../src/host/saved-settings.ts'
-import { securePrivateDir } from '../src/host/state-file.ts'
+import { isKeptPrincipal, securePrivateDir } from '../src/host/state-file.ts'
 
 const posix = process.platform !== 'win32'
 // The absolute path the plugin itself uses, so a planted icacls on the child PATH cannot be what the test exercises.
 const icacls = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe')
 const mode = (path: string): number => statSync(path).mode & 0o777
+
+test('a same-named account in another Windows domain is not this user', () => {
+  const identity = { sid: 'S-1-5-21-1000', name: 'CORP\\alice' }
+  assert.equal(isKeptPrincipal('CORP\\alice', identity, new Set()), true)
+  assert.equal(isKeptPrincipal('S-1-5-21-1000', identity, new Set()), true)
+  assert.equal(isKeptPrincipal('OTHER\\alice', identity, new Set()), false)
+  assert.equal(isKeptPrincipal('alice', identity, new Set()), false)
+  assert.equal(isKeptPrincipal('alice', { name: 'alice' }, new Set()), true)
+})
 
 test('pins and settings are written readable by their owner only, in a folder only the owner can open', { skip: !posix && 'POSIX modes only' }, () => {
   const root = mkdtempSync(join(tmpdir(), 'tameru-state-'))

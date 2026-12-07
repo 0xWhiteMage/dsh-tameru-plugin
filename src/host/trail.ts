@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { TRAIL_NOTE_PREFIX, contentBlocks, showHidden, textOnly, type Message } from './messages.ts'
+import { TRAIL_NOTE_PREFIX, contentBlocks, showHidden, textOnly, withoutHidden, type Message } from './messages.ts'
 import type { SessionLike } from './shorten.ts'
 
 /**
@@ -15,6 +15,36 @@ const MAX_COMMANDS = 12
 const MAX_FAILED = 8
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,60}$/
 const LINE_CHARS = 140
+const PASSWORD_SCAN_CHARS = 4000
+const REDACTED = '[redacted]'
+const SHORT_PASSWORD = /(?:^|[\s\"'])-p\s*\S/
+const ZIP_PASSWORD = /(?:^|[\s\"'])-P\s*\S/
+
+/** True when a command line carries a password in an explicit tool flag. Detection is deliberately conservative: a rare look-alike is
+ * redacted rather than a credential copied forward. Only a bounded prefix is scanned; the visible entry is capped much earlier, so a flag
+ * beyond the scan window could not have been shown anyway. */
+function passwordFlagIn(line: string): boolean {
+  const lower = line.toLowerCase()
+  if (/\bsshpass(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
+  if (/\b(?:7z|7zz|7za|7zr)(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
+  if (/\b(?:mysql|mariadb)(?:\.exe)?\b/.test(lower) && (SHORT_PASSWORD.test(line) || /(?:^|\s)--password(?:=|\s+\S)/.test(line))) return true
+  if (/\bzip(?:cloak)?(?:\.exe)?\b/.test(lower) && ZIP_PASSWORD.test(line)) return true
+  if (/\bopenssl(?:\.exe)?\b/.test(lower) && /(?:^|\s)-pass(?:in|out)?\s+pass:\S/.test(line)) return true
+  if (/\b(?:docker|podman)(?:\.exe)?\b[^\n;|&]{0,80}\blogin\b/.test(lower) && (SHORT_PASSWORD.test(line) || /(?:^|\s)--password(?:=|\s+\S)/.test(line))) return true
+  return false
+}
+
+function explicitPasswordFlag(text: string): boolean {
+  const line = withoutHidden(text).replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, ' ').replace(/\s+/g, ' ').replace(/["']/g, '').slice(0, PASSWORD_SCAN_CHARS)
+  // Windows paths need separators preserved; shell escaping needs them dropped (`sshpas\s` is still `sshpass`).
+  return passwordFlagIn(line.replace(/\\/g, '/')) || passwordFlagIn(line.replace(/\\/g, ''))
+}
+
+/** One command as it may be shown in the trail, with explicit password flags removed before truncation can leave a partial secret. */
+function safeCommand(text: string): string {
+  const first = text.replace(/^[ \t\r\n]+/, '').split('\n')[0] ?? ''
+  return explicitPasswordFlag(first) ? REDACTED : safeLine(first)
+}
 
 export interface Trail {
   files: Map<string, Set<'read' | 'edited'>>
@@ -24,9 +54,16 @@ export interface Trail {
   /** Path to the tool-call id that named it, so a call that never produced a result can be dropped (an intent, not an act). One entry per
    *  call, not per path: a later call on the same path must not replace an earlier completed one's state. */
   pending: Array<{ path: string; callId: string; op: 'read' | 'edited' }>
+  /** Internal count giving each redacted command its own map key; never rendered. */
+  redacted?: number
 }
 
-export const emptyTrail = (): Trail => ({ files: new Map(), commands: new Map(), failed: new Map(), pending: [] })
+function nextRedactedKey(trail: Trail): string {
+  trail.redacted = (trail.redacted ?? 0) + 1
+  return `${REDACTED}\u0000${trail.redacted}`
+}
+
+export const emptyTrail = (): Trail => ({ files: new Map(), commands: new Map(), failed: new Map(), pending: [], redacted: 0 })
 
 /** One short plain line: no control characters, hidden ones shown as `⟦U+XXXX⟧`, no markup that could pass as structure, no tags, bounded length. */
 export function safeLine(text: string, max = LINE_CHARS, carried = false): string {
@@ -74,7 +111,8 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
       if (block.type !== 'tool-call' || typeof block.id !== 'string') continue
       const name = String(block.name ?? '')
       const args = parseArgs(block.arguments)
-      const command = typeof args.command === 'string' ? safeLine(args.command.replace(/^[ \t\r\n]+/, '').split('\n')[0] ?? '') : undefined
+      const shownCommand = typeof args.command === 'string' ? safeCommand(args.command) : undefined
+      const command = shownCommand === REDACTED ? nextRedactedKey(trail) : shownCommand
       // A call id can be REUSED by a later invocation. Once the earlier one has its result (`settled`), the id belongs to the new one and
       // takes the new tool name and command; before that it is the same invocation still waiting, so they are kept. Either way the entry
       // exists.
@@ -139,7 +177,8 @@ const TRAIL_VERSION = 'v2'
  * Because the note's header names the grammar version, the remainder of the line needs no escaping even when it starts like a status.
  */
 function renderCommand(command: string, failed: boolean): string {
-  return `- ${failed ? 'failed' : 'ok'}: ${command}`
+  const shown = command.startsWith(`${REDACTED}\u0000`) ? REDACTED : command
+  return `- ${failed ? 'failed' : 'ok'}: ${shown}`
 }
 
 /** Parse a command in the versioned grammar; legacy notes keep the old suffix reading. */
@@ -179,7 +218,10 @@ export function parseTrail(text: string, into: Trail): void {
         into.files.set(path, ops)
       } else if (section === 'commands') {
         const parsed = parseCommand(body, carried, versioned)
-        if (parsed?.command) into.commands.set(parsed.command, (into.commands.get(parsed.command) ?? false) || parsed.failed)
+        if (parsed?.command) {
+          const command = parsed.command === REDACTED ? nextRedactedKey(into) : parsed.command
+          into.commands.set(command, (into.commands.get(command) ?? false) || parsed.failed)
+        }
       } else {
         const match = /^([A-Za-z0-9_.:-]{1,60}) \((\d{1,5}) failed\)$/.exec(body)
         if (match) into.failed.set(match[1]!, (into.failed.get(match[1]!) ?? 0) + Number(match[2]))

@@ -6,8 +6,8 @@ on:
   pull_request:
 
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -17,7 +17,8 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # the declared floor (engines.node >=24); the Harness itself runs Node 24
+          node-version: 24
 
       - uses: actions/setup-python@v5
         with:
@@ -48,8 +49,33 @@ jobs:
           git clone --quiet https://github.com/0xWhiteMage/tameru-compaction-system /tmp/engine
           python scripts/check_vendored.py --engine /tmp/engine
 
+  # The worker spawn contract (python -I -B -S vendor/run_worker.py) exercised end to
+  # end on the declared Python floor and the interpreter the Harness bundles. Kept out
+  # of `test` so the required check names stay stable; `all` gates on it.
+  worker-python:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Worker spawn contract under -I -B -S
+        run: node --test --test-timeout=120000 "test/worker.test.ts"
+        env:
+          TAMERU_TEST_PYTHON: python
+
   all:
-    needs: [test]
+    needs: [test, worker-python]
     if: always()
     runs-on: ubuntu-latest
     steps:

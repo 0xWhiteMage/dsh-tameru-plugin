@@ -213,6 +213,11 @@ test('while the agent is working a request is queued, then applied at the next s
     assert.match(reply.text, /^Queued/)
     assert.equal(w.session.seq, seq, 'nothing was written while the agent was working')
     assert.equal(stats.pending.length, 1)
+    const repeat = runCommand(`keep ${ref}`, { session: w.session, meter: w.meter, stats, status: () => '' })
+    assert.match(repeat.text, /^Queued/)
+    assert.match(runCommand(`unkeep ${ref}`, { session: w.session, meter: w.meter, stats, status: () => '' }).text, /^Queued/)
+    assert.match(runCommand(`keep ${ref}`, { session: w.session, meter: w.meter, stats, status: () => '' }).text, /^Queued/)
+    assert.equal(stats.pending.length, 3, 'a direct repeat is one write, while a repeated request after a contrasting one survives')
     // the next step boundary applies it
     const store = new WeakMap<object, ChatStats>()
     store.set(w.session, stats)
@@ -220,6 +225,20 @@ test('while the agent is working a request is queued, then applied at the next s
     await onPreStep(deps, { session: w.session } as unknown as StepAgent)
     assert.equal(items().find(i => i.ref === ref)!.state, 'kept')
     assert.equal(stats.pending.length, 0)
+    assert.equal(stats.lastFailure, undefined, 'a repeat already in its requested state is not a failure')
+    // restore after keep is already satisfied: a kept row is shown in full
+    stats.pending.push({ op: 'restore', ref })
+    assert.equal(drainPending(w.session, w.meter, stats).length, 0)
+    assert.equal(stats.lastFailure, undefined, 'restore does not fail only because keep already shows the row in full')
+    // a compaction removing that kept row is not success: the queued write must surface its real refusal
+    const currentSeq = items().find(i => i.ref === ref)!.currentSeq
+    const nodes = [...w.session.surface.nodes]
+    const range = nodes.slice(1, nodes.indexOf(currentSeq) + 1)
+    w.session.append('user/message', { id: 'sum', role: 'user', content: [{ type: 'text', text: 'summary' }], source: { kind: 'user' } }, { surfaceOp: { op: 'replace', startSeq: range[0]!, endSeq: range.at(-1)! }, sourceEventSeqs: range })
+    stats.pending.push({ op: 'keep', ref })
+    const compacted = drainPending(w.session, w.meter, stats)
+    assert.equal(compacted.length, 1)
+    assert.match(compacted[0]!.reason, /summarised away/)
     // a queue that cannot be applied reports instead of throwing
     stats.pending.push({ op: 'unkeep', ref: 99_999 })
     const failed = drainPending(w.session, w.meter, stats)
