@@ -28,6 +28,14 @@ test('the manifest declares what the Harness reads, and nothing it does not need
   assert.ok(!pkg.files.includes('docs/images/'), 'retired sample-data illustrations are not packed')
 })
 
+test('the pinned Harness tarball is pinned by sha256, not just by name', () => {
+  // The release asset can be re-uploaded in place; DSH_PIN.sha256 names the exact bytes CI accepts.
+  const pin = readFileSync(join(root, 'DSH_PIN'), 'utf8').trim()
+  const [sha, asset] = readFileSync(join(root, 'DSH_PIN.sha256'), 'utf8').trim().split(/\s+/)
+  assert.match(sha, /^[0-9a-f]{64}$/, 'DSH_PIN.sha256 carries a sha256 digest')
+  assert.equal(asset, `harness-${pin}.tar.gz`, 'the digest pins the tarball for the DSH_PIN asset')
+})
+
 test('the patch inserts one row and disables, overrides or configures nothing else', () => {
   const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8').split('\n').filter(line => !line.trim().startsWith('#') && line.trim())
   assert.deepEqual(patch, ['- insert:', '    - id: tameru', '      name: dsh-tameru'])
