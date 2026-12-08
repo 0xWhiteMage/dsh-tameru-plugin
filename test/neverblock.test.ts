@@ -76,6 +76,18 @@ test('a step waits at most the pass budget on a hung worker', { skip, timeout: 3
   assert.notEqual(outcome.kind, 'applied', 'nothing is written on misses')
 })
 
+test('a step waits at most the pass budget when even the protocol probe is silent', { skip, timeout: 30_000 }, async () => {
+  const w = await threeBig()
+  const silentSpawn = () => fakeWorker(() => undefined)
+  const client = new EngineClient(silentSpawn as never, { timeoutMs: 60_000, startupMs: 300 })
+  const t0 = Date.now()
+  const outcome = await shortenPass({ session: w.session, meter: w.meter, client, header: undefined, activationTokens: 0, options })
+  const elapsed = Date.now() - t0
+  await client.dispose()
+  assert.ok(elapsed < PASS_BUDGET_MS + 800, `a silent protocol probe is bounded by the budget: ${elapsed}ms`)
+  assert.notEqual(outcome.kind, 'applied', 'nothing is written on misses')
+})
+
 test('a step waits at most the pass budget on a sleeping worker', { skip, timeout: 30_000 }, async () => {
   const w = await threeBig()
   // every answer arrives after 8s: in-flight requests are dropped at the budget

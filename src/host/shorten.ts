@@ -183,7 +183,7 @@ export function findCandidates(session: SessionLike, entries: Entry[], options: 
       text = originalText
       origin = sources![0]!
     }
-    if (text.length < options.minResultChars) continue // past TOO_LARGE_CHARS it is a candidate too — for the header, not the engine
+    if (codePointLength(text) < options.minResultChars) continue // past TOO_LARGE_CHARS it is a candidate too — for the header, not the engine
     if (alreadyShortened(text) || hasSpillNotice(text)) continue
     const callId = message.toolCallId ?? message.source?.callId
     if (typeof callId !== 'string' || callId === '') continue
@@ -226,12 +226,12 @@ export function droppedSummary(dropped: readonly Dropped[]): string {
  */
 export function shortenedText(original: string, extract: string, ref: number, dropped: readonly Dropped[] = []): string {
   const summary = droppedSummary(dropped)
-  return `${SHORTENED_PREFIX}${original.length.toLocaleString('en-US')} to ${extract.length.toLocaleString('en-US')} characters;${summary ? ` dropped: ${summary};` : ''} read the original with ${READ_TOOL} ref=${ref}]\n${extract}`
+  return `${SHORTENED_PREFIX}${codePointLength(original).toLocaleString('en-US')} to ${codePointLength(extract).toLocaleString('en-US')} characters;${summary ? ` dropped: ${summary};` : ''} read the original with ${READ_TOOL} ref=${ref}]\n${extract}`
 }
 
 /** The header alone, for a result the engine cannot analyse (`too_large`): the model can still read the original. */
 export function tooLargeText(original: string, ref: number): string {
-  return `${SHORTENED_PREFIX}${original.length.toLocaleString('en-US')} characters; too large to analyse; read the original with ${READ_TOOL} ref=${ref}]`
+  return `${SHORTENED_PREFIX}${codePointLength(original).toLocaleString('en-US')} characters; too large to analyse; read the original with ${READ_TOOL} ref=${ref}]`
 }
 
 /**
@@ -415,7 +415,8 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
   const lookup = entries.map(({ seq, message }) => ({ seq, message }))
   const tokensOf = new Map(measurement.nodes.map(node => [node.seq, node.heuristicTokens]))
 
-  const v2 = (await client.speaksV2?.()) === true
+  const deadline = Date.now() + PASS_BUDGET_MS
+  const v2 = (await client.speaksV2?.(Math.max(0, deadline - Date.now()))) === true
   const note = (reason: string): void => {
     if (pass.reasons) pass.reasons[reason] = (pass.reasons[reason] ?? 0) + 1
   }
@@ -450,7 +451,6 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
     }
   }
   // One at a time, within a time budget: a step boundary must not wait long, and what is not reached now is reached at a later step.
-  const deadline = Date.now() + PASS_BUDGET_MS
   // two failures to answer stop a result being tried again, so one hard result cannot stall every step; an answer clears them
   const strike = (key: string): void => {
     const failedOnce = `${key}#failed`

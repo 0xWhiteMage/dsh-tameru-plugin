@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { EngineClient } from '../src/host/engine-client.ts'
 import { nodeWorkerSpawn } from '../src/host/process.ts'
 import { planPass, type PlanClient, type PlanPassContext } from '../src/host/plan.ts'
+import { PASS_BUDGET_MS } from '../src/host/shorten.ts'
 import { STOCK_PRUNE_DEFAULTS, measureContent, pruneContent, stockKeptChars } from '../src/host/stub.ts'
 import { SHORTENED_PREFIX, textOnly, type Message } from '../src/host/messages.ts'
 import type { PlanReply, PlanRequest } from '../src/shared/protocol.ts'
@@ -67,6 +68,19 @@ async function planSession() {
   const pending = w.pendingCall({ name: 'bash', args: { command: 'unread' } }, bigOutput('unread', 10_000))
   return { w, seqs, pending }
 }
+
+test('the protocol probe is asked inside the pass budget', { skip }, async () => {
+  const w = await world()
+  let cap: number | undefined
+  const client = {
+    speaksV3: async (maxMs?: number) => (cap = maxMs, false),
+    compress: async () => undefined,
+  } as PlanClient
+  const outcome = await planPass(base(w, { client }))
+  assert.equal(outcome.kind, 'skipped')
+  assert.equal(outcome.kind === 'skipped' ? outcome.reason : '', 'engine_unavailable')
+  assert.ok(cap !== undefined && cap <= PASS_BUDGET_MS, `probe cap ${cap} within ${PASS_BUDGET_MS}`)
+})
 
 test('the request lists every tool result, cut items carry their stock fate and candidate', { skip }, async () => {
   const { w, seqs, pending } = await planSession()

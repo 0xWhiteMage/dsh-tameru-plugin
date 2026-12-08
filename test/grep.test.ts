@@ -108,6 +108,37 @@ test('grep reads only what Tameru shortened and refuses bad or dangerous pattern
   assert.match(literal, /\[0 matching lines/)
 })
 
+test('grep scan and display bounds count astral characters whole', () => {
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const makeSession = (line: string) => {
+    const events = [
+      { seq: 0, type: 'tool/result', data: { message: message(line) } },
+      { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
+    ]
+    return { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  }
+  const atScanBoundary = grepOriginal(makeSession('a'.repeat(599) + '😀 needle'), 0, '😀')
+  assert.ok(atScanBoundary.ok)
+  assert.equal(atScanBoundary.ok ? atScanBoundary.matches : 0, 1)
+  const shown = grepOriginal(makeSession('needle ' + 'a'.repeat(292) + '😀' + 'x'.repeat(20)), 0, 'needle')
+  assert.ok(shown.ok)
+  if (shown.ok) {
+    assert.match(shown.text, /😀…/)
+    assert.doesNotMatch(shown.text, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|[\uDC00-\uDFFF](?<![\uD800-\uDBFF].)/)
+  }
+})
+
+test('the grep pattern cap counts astral characters whole', () => {
+  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message('ordinary output') } },
+    { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
+  ]
+  const session = { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+  assert.equal(grepOriginal(session, 0, '😀'.repeat(61)).ok, true)
+  assert.equal(grepOriginal(session, 0, '😀'.repeat(121)).ok, false)
+})
+
 test('grep stops an accepted pattern when the scan crosses its hard deadline', () => {
   // The static guard accepts this mix, but one 600-character run of `a`s made one uninterruptible test take
   // hundreds of milliseconds. The VM deadline stops the scan while preserving matches already found.

@@ -48,6 +48,42 @@ test('a silent worker times out, is killed, and the request fails open', async (
   assert.equal(client.status().lastError, 'timeout')
 })
 
+test('a maximum call duration is a hard cap, startup grace included', async () => {
+  const worker = fake()
+  const client = new EngineClient(() => worker.process, { timeoutMs: 1000, startupMs: 300 })
+  const started = Date.now()
+  assert.equal(await client.compress({ text: 'x', query: 'q', preset: 'precision' }, 30), undefined)
+  assert.ok(Date.now() - started < 250, `startup grace must not extend a hard cap: ${Date.now() - started}ms`)
+  assert.equal(worker.killed(), true)
+  assert.deepEqual(worker.sent.map(request => request.op), ['version'], 'the protocol probe is inside the cap too')
+})
+
+test('a capped call counts time queued behind another request', async () => {
+  let first = true
+  let answerFirst: () => void = () => {}
+  const worker = fake((request, push) => {
+    if (request.op !== 'version') return
+    const answer = () => push(ok(request.id, { engine_version: '1.10.0', protocol: 3, python: '3.12.0' }))
+    if (first) {
+      first = false
+      answerFirst = answer
+    } else answer()
+  })
+  const client = new EngineClient(() => worker.process, { timeoutMs: 1000, startupMs: 0 })
+  const slow = client.probe()
+  await new Promise(resolve => setTimeout(resolve, 5))
+  const started = Date.now()
+  const capped = client.compress({ text: 'x', query: 'q', preset: 'precision' }, 120)
+  await new Promise(resolve => setTimeout(resolve, 80))
+  answerFirst()
+  assert.equal((await slow)?.protocol, 3)
+  assert.equal(await capped, undefined)
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 170, `queue time counts against the cap: ${elapsed}ms`)
+  assert.ok(worker.sent.some(request => request.op === 'compress'), 'the capped request did start after the queue')
+  await client.dispose()
+})
+
 test('a worker that dies mid-request fails the request open and the next request starts a new worker', async () => {
   let starts = 0
   const first = fake()
