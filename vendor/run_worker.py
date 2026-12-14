@@ -14,6 +14,10 @@ stdin/stdout loop, the size limit, and two plugin-level additions that the engin
     {"id": 3, "op": "ping"}     ->  {"id": 3, "ok": true, "result": {}}
     {"id": 4, "op": "shutdown"} ->  {"id": 4, "ok": true, "result": {}} and the process exits
 
+* ``capabilities`` (engine v2 only): ``{"id": n, "op": "capabilities", "protocol": 4}`` answers the
+  ``tameru.capabilities/1`` negotiation body reshaped to this worker's wire fields. On an engine that
+  predates ``tameru.protocol.v4`` the op is ``unknown_op`` like any other unsupported one.
+
 * ``query_parts`` (instead of ``query``): the pieces of the question (the tool call, the assistant turn after it, the last and the
   first real user message). The worker builds the one query with the engine's shared ``build_query``.
 * ``policy``: what the host accepts (``min_confidence``, ``min_saved_ratio``, ``min_tokens_saved``, ``allow_sanitized``). The reply
@@ -40,6 +44,10 @@ MAX_REQUEST_BYTES = 16 * 1024 * 1024
 MAX_PART_CHARS = 50_000      # one piece of ``query_parts``
 MAX_AFTER_CALLS = 8
 QUERY_CHARS = 2000
+
+# Every op ``handle()`` dispatches. ``capabilities`` advertises exactly this
+# list: an advertised op that would answer ``unknown_op`` is a protocol lie.
+_WORKER_SUPPORTED_OPS = ("compress", "plan", "capabilities", "version", "ping", "shutdown")
 
 # the ``policy`` object: field -> accepted type (the engine's ``Policy`` checks the ranges)
 POLICY_FIELDS = {"min_confidence": float, "min_saved_ratio": float, "min_tokens_saved": int, "allow_sanitized": bool}
@@ -211,17 +219,58 @@ def _plan(request: dict) -> dict:
     return protocol.plan_to_dict(plan(inp))
 
 
+def _v4_module():
+    """``tameru.protocol.v4`` when the vendored engine is v2, else ``None``."""
+    try:
+        from tameru.protocol import v4
+    except ImportError:
+        return None
+    return v4
+
+
+def _has_v4() -> bool:
+    return _v4_module() is not None
+
+
+def _capabilities() -> dict | None:
+    """The protocol-4 ``capabilities`` reply in this worker's wire shape.
+
+    ``None`` when the vendored engine predates ``tameru.protocol.v4``: the op
+    then falls through to ``unknown_op`` exactly like every other unsupported
+    op, so v1 behaviour is byte-identical. ``features`` lists only the ops this
+    worker actually dispatches, not the engine's whole v4 surface.
+    """
+    v4 = _v4_module()
+    if v4 is None:
+        return None
+    info = v4.capabilities_response()
+    return {
+        "schema": v4.CAPABILITIES_SCHEMA,
+        "protocol": v4.PROTOCOL_V4_VERSION,
+        "engineVersion": info["engine_version"],
+        "features": list(_WORKER_SUPPORTED_OPS),
+        "maxPayloadBytes": MAX_REQUEST_BYTES,
+    }
+
+
 def _version() -> dict:
     import tameru
     from tameru import protocol
 
     info = protocol.version_info()
-    return {
+    reply = {
         **info,
         "engine_version": info["engine"],
         "vendored_from": getattr(tameru, "VENDORED_FROM", None),
         "python": ".".join(str(part) for part in sys.version_info[:3]),
     }
+    if _has_v4():
+        # the vendored schema's PROTOCOL_VERSION stays at 3 for the legacy
+        # request wire; this worker additionally speaks v4, so it reports the
+        # higher number and lets the host negotiate capabilities.
+        from tameru.protocol import v4
+        reply["protocol"] = v4.PROTOCOL_V4_VERSION
+    return reply
 
 
 def handle(request: object) -> tuple[object, dict, bool]:
@@ -237,6 +286,11 @@ def handle(request: object) -> tuple[object, dict, bool]:
             return ident, {"id": ident, "ok": True, "result": _compress(request)}, False
         if op == "plan":
             return ident, {"id": ident, "ok": True, "result": _plan(request)}, False
+        if op == "capabilities":
+            caps = _capabilities()
+            if caps is None:
+                raise RequestError("unknown_op")
+            return ident, {"id": ident, "ok": True, "result": caps}, False
         if op == "version":
             return ident, {"id": ident, "ok": True, "result": _version()}, False
         if op == "ping":

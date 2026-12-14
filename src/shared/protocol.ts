@@ -6,6 +6,8 @@
 
 export const PROTOCOL_VERSION = 3
 export const OLDEST_PROTOCOL = 1
+/** The newest protocol this host can negotiate: v4 capability exchange with v3 fallback. */
+export const MAX_PROTOCOL_VERSION = 4
 
 /** What the host will accept, passed to the worker as data; the engine's `decide()` applies it. These are the `DSH_POLICY` fields. */
 export interface AcceptPolicy {
@@ -100,6 +102,15 @@ export interface WorkerVersion {
   resultSchema?: number
   presets: string[]
   python: string
+}
+
+/** The `tameru.capabilities/1` negotiation reply, parsed (protocol v4 workers only). */
+export interface WorkerCapabilities {
+  schema: 'tameru.capabilities/1'
+  protocol: number
+  engineVersion: string
+  features: string[]
+  maxPayloadBytes?: number
 }
 
 export type WorkerState = 'idle' | 'running' | 'disabled'
@@ -236,6 +247,33 @@ export function fromWireVersion(result: Record<string, unknown>): WorkerVersion 
     presets: Array.isArray(result.presets) ? result.presets.filter((p): p is string => typeof p === 'string') : [],
     python: typeof result.python === 'string' ? result.python : '',
   }
+}
+
+/** The `capabilities` request (protocol v4): asks the worker what it speaks. */
+export function capabilitiesToWire(id: number): Record<string, unknown> {
+  return { id, op: 'capabilities', protocol: MAX_PROTOCOL_VERSION }
+}
+
+/**
+ * A `tameru.capabilities/1` reply, or `undefined` when it cannot be read — the caller fails open on it.
+ * `protocol` must be an integer >= 4: a worker that cannot speak v4 must not be negotiated upward.
+ */
+export function fromWireCapabilities(raw: Record<string, unknown>): WorkerCapabilities | undefined {
+  if (raw.schema !== 'tameru.capabilities/1') return undefined
+  if (typeof raw.protocol !== 'number' || !Number.isInteger(raw.protocol) || raw.protocol < 4) return undefined
+  if (typeof raw.engineVersion !== 'string' || raw.engineVersion === '') return undefined
+  if (!Array.isArray(raw.features) || !raw.features.every(f => typeof f === 'string')) return undefined
+  const caps: WorkerCapabilities = {
+    schema: 'tameru.capabilities/1',
+    protocol: raw.protocol,
+    engineVersion: raw.engineVersion,
+    features: [...raw.features],
+  }
+  if (raw.maxPayloadBytes !== undefined) {
+    if (typeof raw.maxPayloadBytes !== 'number' || !Number.isInteger(raw.maxPayloadBytes) || raw.maxPayloadBytes < 0) return undefined
+    caps.maxPayloadBytes = raw.maxPayloadBytes
+  }
+  return caps
 }
 
 // ---------- protocol 3: the `plan` request ----------

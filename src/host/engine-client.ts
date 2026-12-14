@@ -1,6 +1,9 @@
 import {
+  MAX_PROTOCOL_VERSION,
   OLDEST_PROTOCOL,
   PROTOCOL_VERSION,
+  capabilitiesToWire,
+  fromWireCapabilities,
   fromWirePlan,
   fromWireResult,
   fromWireVersion,
@@ -10,6 +13,7 @@ import {
   type CompressResult,
   type PlanReply,
   type PlanRequest,
+  type WorkerCapabilities,
   type WorkerStatus,
   type WorkerVersion,
 } from '../shared/protocol.ts'
@@ -65,6 +69,7 @@ export class EngineClient {
   private disposed = false
   private lastError: string | undefined
   private version: WorkerVersion | undefined
+  private caps: WorkerCapabilities | undefined
   private probeAttempts = 0
   private tail: Promise<unknown> = Promise.resolve()
   private disabledAt = 0
@@ -109,6 +114,7 @@ export class EngineClient {
     // `probeAttempts` exhausted for the rest of the session, and every later request silently fell back to the protocol-1 wire — no
     // `preset`, no `redact_secrets`, no `policy`. A direct `probe()` recovered it, but nothing in the pass calls one.
     this.probeAttempts = 0
+    this.caps = undefined
   }
 
   /**
@@ -122,6 +128,27 @@ export class EngineClient {
   /** True when the worker speaks protocol 3 (selector queries and `plan` requests). */
   async speaksV3(maxMs?: number): Promise<boolean> {
     return this.speaksProtocol(3, maxMs)
+  }
+
+  /** True when the worker speaks protocol 4 (capability negotiation). */
+  async speaksV4(): Promise<boolean> {
+    return this.speaksProtocol(4)
+  }
+
+  /**
+   * The worker's `tameru.capabilities/1` reply, cached after the first successful read.
+   * `undefined` on a v3-or-older worker (the `capabilities` op is never sent, so no failure is
+   * possible) or on any malformed reply: capability negotiation fails open like everything else here.
+   */
+  async capabilities(): Promise<WorkerCapabilities | undefined> {
+    if (!(await this.speaksV4())) return undefined
+    if (this.caps !== undefined) return this.caps
+    const reply = await this.call(id => capabilitiesToWire(id))
+    const result = reply?.ok === true ? (reply.result as Record<string, unknown> | undefined) : undefined
+    if (reply && reply.ok !== true) this.note(typeof reply.error === 'string' ? reply.error : 'error_reply', false)
+    const caps = result ? fromWireCapabilities(result) : undefined
+    if (caps !== undefined) this.caps = caps
+    return caps
   }
 
   private async speaksProtocol(version: number, maxMs?: number): Promise<boolean> {
@@ -176,7 +203,7 @@ export class EngineClient {
     const result = reply?.ok === true ? (reply.result as Record<string, unknown> | undefined) : undefined
     const version = result ? fromWireVersion(result) : undefined
     if (version) {
-      if (version.protocol < OLDEST_PROTOCOL || version.protocol > PROTOCOL_VERSION) {
+      if (version.protocol < OLDEST_PROTOCOL || version.protocol > MAX_PROTOCOL_VERSION) {
         this.note('protocol_mismatch', true)
         return undefined
       }
