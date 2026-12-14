@@ -51,13 +51,19 @@ def _lf(data: bytes) -> bytes:
     return data.replace(b"\r\n", b"\n")
 
 
-def _engine_tree(files: dict[str, str]) -> tuple[Path, str]:
-    """A temp git checkout whose ``src/tameru`` holds ``files``; returns
+def _engine_tree(
+    files: dict[str, str],
+    root_files: dict[str, str] | None = None,
+) -> tuple[Path, str]:
+    """A temp git checkout whose ``src/tameru`` holds ``files`` (plus any
+    repo-root ``root_files`` like ``LICENSE``/``NOTICE``); returns
     (repo, commit)."""
     repo = Path(tempfile.mkdtemp(prefix="cv-engine-")) / "repo"
     _init_repo(repo)
     for rel, text in files.items():
         _write(repo, f"src/tameru/{rel}", text)
+    for rel, text in (root_files or {}).items():
+        _write(repo, rel, text)
     commit = _commit_all(repo)
     return repo, commit
 
@@ -224,6 +230,68 @@ class EngineParityTest(unittest.TestCase):
         problems = cv.verify_against_engine(repo, vendor)
         self.assertIn("differs: runtime/__init__.py", problems)
 
+    def test_license_and_notice_match_engine_root(self) -> None:
+        repo, commit = _engine_tree(
+            NESTED_ENGINE, {"LICENSE": "MIT License\n", "NOTICE": "note\n"})
+        files = dict(_engine_owned(NESTED_ENGINE))
+        files["LICENSE"] = "MIT License\n"
+        files["NOTICE"] = "note\n"
+        vendor = _vendor_dir(commit, files)
+        self.assertEqual(cv.verify_against_engine(repo, vendor), [])
+
+    def test_tampered_license_is_drift(self) -> None:
+        repo, commit = _engine_tree(
+            NESTED_ENGINE, {"LICENSE": "MIT License\n"})
+        files = dict(_engine_owned(NESTED_ENGINE))
+        files["LICENSE"] = "FORGED LICENSE\n"
+        vendor = _vendor_dir(commit, files)
+        problems = cv.verify_against_engine(repo, vendor)
+        self.assertIn("differs: LICENSE", problems)
+
+    def test_vendor_license_without_engine_license_is_stale(self) -> None:
+        repo, commit = _engine_tree(NESTED_ENGINE)
+        files = dict(_engine_owned(NESTED_ENGINE))
+        files["LICENSE"] = "MIT License\n"
+        vendor = _vendor_dir(commit, files)
+        problems = cv.verify_against_engine(repo, vendor)
+        self.assertIn("stale: LICENSE", problems)
+
+    def test_legacy_tree_without_repo_files_passes(self) -> None:
+        repo, commit = _engine_tree(
+            NESTED_ENGINE, {"LICENSE": "MIT License\n", "NOTICE": "note\n"})
+        vendor = _vendor_dir(commit, _engine_owned(NESTED_ENGINE))
+        self.assertEqual(cv.verify_against_engine(repo, vendor), [])
+
+    def test_upstream_git_symlink_is_rejected(self) -> None:
+        """A ``120000`` entry under ``src/tameru`` is a symlink whose blob
+        holds the target text — refused, not compared as package data."""
+        repo, _commit = _engine_tree(NESTED_ENGINE)
+        blob = repo / "blob-target.txt"
+        blob.write_text("runtime/session.py\n", encoding="utf-8")
+        sha = _git(repo, "hash-object", "-w", "blob-target.txt")
+        _git(repo, "update-index", "--add", "--cacheinfo",
+             f"120000,{sha},src/tameru/schemas/current.json")
+        _git(repo, "commit", "-qm", "symlink")
+        commit = _git(repo, "rev-parse", "HEAD")
+        files = dict(_engine_owned(NESTED_ENGINE))
+        files["schemas/current.json"] = '{"link": true}\n'
+        vendor = _vendor_dir(commit, files)
+        problems = cv.verify_against_engine(repo, vendor)
+        self.assertIn("symlink: schemas/current.json", problems)
+
+    def test_non_ascii_engine_path_is_seen(self) -> None:
+        files = dict(NESTED_ENGINE)
+        files["schemas/café.json"] = '{"unicode": true}\n'
+        repo, commit = _engine_tree(files)
+        owned = _engine_owned(files)
+        del owned["schemas/café.json"]
+        vendor = _vendor_dir(commit, owned)
+        problems = cv.verify_against_engine(repo, vendor)
+        self.assertIn("missing: schemas/café.json", problems)
+        owned["schemas/café.json"] = '{"unicode": true}\n'
+        vendor2 = _vendor_dir(commit, owned)
+        self.assertEqual(cv.verify_against_engine(repo, vendor2), [])
+
 
 class ManifestParityTest(unittest.TestCase):
     def _nested_vendor(self) -> tuple[dict[str, bytes], Path]:
@@ -341,6 +409,93 @@ class ManifestParityTest(unittest.TestCase):
         problems2 = cv.verify_against_manifest(
             _manifest_file(manifest2), vendor)
         self.assertTrue(any("commit" in p for p in problems2), problems2)
+
+
+class ManifestSchemaTest(unittest.TestCase):
+    """``_validate_manifest`` parity with upstream ``tameru.vendor-manifest/1``:
+    engine fields, export_profile, exceptions and module_map are all checked
+    structurally — with file hashes and ``manifest_digest`` left valid, so a
+    rejection can only come from the metadata rules."""
+
+    def _valid(self) -> tuple[dict, Path]:
+        files = {
+            rel: text.encode("utf-8")
+            for rel, text in _engine_owned(NESTED_ENGINE).items()
+        }
+        scratch = Path(tempfile.mkdtemp(prefix="cv-ms-"))
+        vendor = scratch / "tameru"
+        vendor.mkdir(parents=True)
+        _write(vendor, "__init__.py", "# host init\n")
+        _write(vendor, "VENDORED.json", "{}")
+        for rel, data in files.items():
+            _write(vendor, rel, data)
+        entries = [_entry(rel, data) for rel, data in files.items()]
+        return _manifest(entries), vendor
+
+    def _problems(self, manifest: dict, vendor: Path) -> list[str]:
+        return cv.verify_against_manifest(_manifest_file(manifest), vendor)
+
+    def test_unmutated_manifest_still_passes(self) -> None:
+        manifest, vendor = self._valid()
+        self.assertEqual(self._problems(manifest, vendor), [])
+
+    def test_missing_export_profile_rejected(self) -> None:
+        manifest, vendor = self._valid()
+        del manifest["engine"]["export_profile"]
+        problems = self._problems(manifest, vendor)
+        self.assertTrue(any("export_profile" in p for p in problems), problems)
+
+    def test_invalid_export_profile_rejected(self) -> None:
+        manifest, vendor = self._valid()
+        manifest["engine"]["export_profile"] = "full-copy"
+        problems = self._problems(manifest, vendor)
+        self.assertTrue(any("export_profile" in p for p in problems), problems)
+
+    def test_missing_version_and_provenance_label_rejected(self) -> None:
+        manifest, vendor = self._valid()
+        del manifest["engine"]["version"]
+        del manifest["engine"]["provenance_label"]
+        problems = self._problems(manifest, vendor)
+        self.assertTrue(any("engine.version" in p for p in problems), problems)
+        self.assertTrue(any("provenance_label" in p for p in problems),
+                        problems)
+
+    def test_empty_engine_field_rejected(self) -> None:
+        manifest, vendor = self._valid()
+        manifest["engine"]["repository"] = "   "
+        problems = self._problems(manifest, vendor)
+        self.assertTrue(any("engine.repository" in p for p in problems),
+                        problems)
+
+    def test_exception_missing_reason_or_approved_by_rejected(self) -> None:
+        manifest, vendor = self._valid()
+        manifest["exceptions"] = [
+            {"path": "notes.txt", "approved_by": "lead"},
+            {"path": "other.txt", "reason": "kept", "approved_by": "  "},
+        ]
+        problems = self._problems(manifest, vendor)
+        self.assertTrue(any("reason" in p for p in problems), problems)
+        self.assertTrue(any("approved_by" in p for p in problems), problems)
+
+    def test_valid_exceptions_and_module_map_pass(self) -> None:
+        manifest, vendor = self._valid()
+        manifest["exceptions"] = [{
+            "path": "notes.txt", "reason": "host note", "approved_by": "lead",
+        }]
+        manifest["module_map"] = {"tameru.api": "tameru.api"}
+        self.assertEqual(self._problems(manifest, vendor), [])
+
+    def test_non_dict_module_map_rejected(self) -> None:
+        manifest, vendor = self._valid()
+        manifest["module_map"] = ["tameru.api"]
+        problems = self._problems(manifest, vendor)
+        self.assertTrue(any("module_map" in p for p in problems), problems)
+
+    def test_module_map_with_non_string_values_rejected(self) -> None:
+        manifest, vendor = self._valid()
+        manifest["module_map"] = {"tameru.api": 4}
+        problems = self._problems(manifest, vendor)
+        self.assertTrue(any("module_map" in p for p in problems), problems)
 
 
 if __name__ == "__main__":

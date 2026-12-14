@@ -47,6 +47,11 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 _VENDORED_FROM_RE = re.compile(r'VENDORED_FROM\s*=\s*"([0-9a-f]{40})"')
 _DENYLIST_KINDS = ("version", "provenance_label", "commit")
+EXPORT_PROFILES = ("host-embedded", "full")
+_ENGINE_FIELDS = (
+    "repository", "commit", "version", "protocol_version",
+    "export_profile", "provenance_label", "manifest_digest",
+)
 
 
 def git(engine: Path, *args: str) -> bytes:
@@ -80,18 +85,30 @@ def _rel_under_tameru(engine_path: str) -> str | None:
     return None
 
 
-def _engine_inventory(engine: Path, commit: str) -> dict[str, str]:
+def _engine_inventory(engine: Path, commit: str) -> tuple[dict[str, str], list[str]]:
     """Every upstream-owned file under ``src/tameru`` at ``commit``:
-    ``<rel>`` -> repo path. Recursive; only the ROOT ``__init__.py`` and
+    ``<rel>`` -> repo path, plus structural problems (upstream symlinks,
+    case-colliding paths). Recursive; only the ROOT ``__init__.py`` and
     ``__main__.py`` are harness-owned and skipped — nested package
-    ``__init__.py`` files are upstream-owned."""
+    ``__init__.py`` files are upstream-owned. ``-z`` gives NUL-terminated
+    records with no quoting, so non-ASCII paths arrive as raw UTF-8."""
     out: dict[str, str] = {}
-    listing = git(
-        engine, "ls-tree", "-r", "--name-only", commit, "src/tameru"
-    ).decode("utf-8").splitlines()
-    for line in listing:
-        rel = _rel_under_tameru(line)
+    problems: list[str] = []
+    folded: dict[str, str] = {}
+    raw = git(engine, "ls-tree", "-rz", commit, "src/tameru")
+    for record in raw.split(b"\x00"):
+        if not record:
+            continue
+        meta, _, path_bytes = record.partition(b"\t")
+        mode = meta.split(b" ", 1)[0]
+        path = path_bytes.decode("utf-8", "surrogateescape")
+        rel = _rel_under_tameru(path)
         if rel is None:
+            continue
+        if mode == b"120000":
+            # an upstream git symlink: its blob holds the target text, not
+            # package data — refuse rather than compare the placeholder.
+            problems.append(f"symlink: {rel}")
             continue
         parts = rel.split("/")
         if any(part.startswith(".") or part in _SKIP_DIRS for part in parts):
@@ -101,8 +118,13 @@ def _engine_inventory(engine: Path, commit: str) -> dict[str, str]:
             continue
         if "/" not in rel and rel in ("__init__.py", "__main__.py"):
             continue
-        out[rel] = line
-    return dict(sorted(out.items()))
+        key = rel.casefold()
+        if key in folded and folded[key] != rel:
+            problems.append(f"case-collision: {rel}")
+            continue
+        folded[key] = rel
+        out[rel] = path
+    return dict(sorted(out.items())), problems
 
 
 def _iter_vendor_files(vendor_dir: Path) -> tuple[dict[str, Path], list[str]]:
@@ -166,8 +188,17 @@ def verify_against_engine(engine_repo: Path, vendor_dir: Path) -> list[str]:
     commit = _vendored_from(vendor_dir)
     if commit is None:
         return ["VENDORED_FROM is missing or not a 40-character commit"]
-    upstream = _engine_inventory(engine_repo, commit)
+    upstream, inventory_problems = _engine_inventory(engine_repo, commit)
     ours, problems = _iter_vendor_files(vendor_dir)
+    problems = inventory_problems + problems
+    # ``LICENSE``/``NOTICE`` live at the engine repo ROOT, outside
+    # ``src/tameru``: manifest-backed exports carry them, so a vendored copy is
+    # compared byte-for-byte against ``git show <commit>:LICENSE``/``NOTICE``.
+    # Only checked when the vendor tree has one — legacy source-only vendor
+    # trees without them keep passing.
+    repo_files = {
+        name: ours.pop(name) for name in ("LICENSE", "NOTICE") if name in ours
+    }
     upstream_names = set(upstream)
     ours_names = set(ours)
     problems += [f"missing: {rel}" for rel in sorted(upstream_names - ours_names)]
@@ -177,6 +208,14 @@ def verify_against_engine(engine_repo: Path, vendor_dir: Path) -> list[str]:
         actual = _lf(ours[rel].read_bytes())
         if expected != actual:
             problems.append(f"differs: {rel}")
+    for name, path in repo_files.items():
+        try:
+            expected = _lf(git(engine_repo, "show", f"{commit}:{name}"))
+        except subprocess.CalledProcessError:
+            problems.append(f"stale: {name}")
+            continue
+        if expected != _lf(path.read_bytes()):
+            problems.append(f"differs: {name}")
     return problems
 
 
@@ -231,15 +270,24 @@ def _validate_manifest(manifest: object) -> list[str]:
     if not isinstance(engine, dict):
         problems.append("manifest: missing engine object")
         engine = {}
+    # every engine field the upstream schema requires must be a non-empty
+    # string; ``provenance_label`` may legitimately be "" (the upstream
+    # default for an unlabeled export), so it only has to be a string.
+    for key in _ENGINE_FIELDS:
+        value = engine.get(key)
+        if not isinstance(value, str):
+            problems.append(f"manifest: engine.{key} missing or not a string")
+        elif key != "provenance_label" and not value.strip():
+            problems.append(f"manifest: engine.{key} is empty")
     commit = engine.get("commit")
     if not isinstance(commit, str) or not _COMMIT_RE.match(commit):
         problems.append("manifest: engine.commit is not a 40-char hex sha")
     digest = engine.get("manifest_digest")
     if not isinstance(digest, str) or not _SHA256_RE.match(digest):
         problems.append("manifest: engine.manifest_digest is not a sha256")
-    for key in ("version", "provenance_label"):
-        if key in engine and not isinstance(engine[key], str):
-            problems.append(f"manifest: engine.{key} is not a string")
+    profile = engine.get("export_profile")
+    if isinstance(profile, str) and profile not in EXPORT_PROFILES:
+        problems.append(f"manifest: unknown export_profile {profile!r}")
     files = manifest.get("files")
     if not isinstance(files, list):
         problems.append("manifest: missing files array")
@@ -275,14 +323,18 @@ def _validate_manifest(manifest: object) -> list[str]:
                     and entry["size"] >= 0):
                 problems.append(f"manifest: {rel}: missing/invalid size")
     exceptions = manifest.get("exceptions")
-    if exceptions is not None:
-        if not isinstance(exceptions, list):
-            problems.append("manifest: exceptions is not an array")
-        else:
-            for i, exc in enumerate(exceptions):
-                if not isinstance(exc, dict) or not _path_ok(exc.get("path")):
-                    problems.append(
-                        f"manifest: exceptions[{i}] has an unsafe path")
+    if exceptions is not None and not isinstance(exceptions, list):
+        problems.append("manifest: exceptions is not an array")
+        exceptions = []
+    for i, exc in enumerate(exceptions or []):
+        if not isinstance(exc, dict) or not _path_ok(exc.get("path")):
+            problems.append(
+                f"manifest: exceptions[{i}] has an unsafe or missing path")
+            continue
+        for field in ("reason", "approved_by"):
+            if not (isinstance(exc.get(field), str) and exc[field].strip()):
+                problems.append(
+                    f"manifest: exceptions[{i}] missing non-empty {field!r}")
     denylisted = manifest.get("denylisted")
     if denylisted is not None:
         if not isinstance(denylisted, list):
@@ -293,6 +345,13 @@ def _validate_manifest(manifest: object) -> list[str]:
                         or ent.get("kind") not in _DENYLIST_KINDS \
                         or not isinstance(ent.get("value"), str):
                     problems.append(f"manifest: denylisted[{i}] is malformed")
+    if "module_map" in manifest:
+        module_map = manifest["module_map"]
+        if not isinstance(module_map, dict) or any(
+                not isinstance(key, str) or not isinstance(val, str)
+                for key, val in module_map.items()):
+            problems.append(
+                "manifest: module_map is not a string-to-string object")
     return problems
 
 

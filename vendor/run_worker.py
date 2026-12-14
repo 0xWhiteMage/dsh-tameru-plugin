@@ -45,6 +45,10 @@ MAX_PART_CHARS = 50_000      # one piece of ``query_parts``
 MAX_AFTER_CALLS = 8
 QUERY_CHARS = 2000
 
+# Every op ``handle()`` dispatches. ``capabilities`` advertises exactly this
+# list: an advertised op that would answer ``unknown_op`` is a protocol lie.
+_WORKER_SUPPORTED_OPS = ("compress", "plan", "capabilities", "version", "ping", "shutdown")
+
 # the ``policy`` object: field -> accepted type (the engine's ``Policy`` checks the ranges)
 POLICY_FIELDS = {"min_confidence": float, "min_saved_ratio": float, "min_tokens_saved": int, "allow_sanitized": bool}
 
@@ -215,23 +219,36 @@ def _plan(request: dict) -> dict:
     return protocol.plan_to_dict(plan(inp))
 
 
+def _v4_module():
+    """``tameru.protocol.v4`` when the vendored engine is v2, else ``None``."""
+    try:
+        from tameru.protocol import v4
+    except ImportError:
+        return None
+    return v4
+
+
+def _has_v4() -> bool:
+    return _v4_module() is not None
+
+
 def _capabilities() -> dict | None:
     """The protocol-4 ``capabilities`` reply in this worker's wire shape.
 
     ``None`` when the vendored engine predates ``tameru.protocol.v4``: the op
     then falls through to ``unknown_op`` exactly like every other unsupported
-    op, so v1 behaviour is byte-identical.
+    op, so v1 behaviour is byte-identical. ``features`` lists only the ops this
+    worker actually dispatches, not the engine's whole v4 surface.
     """
-    try:
-        from tameru.protocol import v4
-    except ImportError:
+    v4 = _v4_module()
+    if v4 is None:
         return None
     info = v4.capabilities_response()
     return {
         "schema": v4.CAPABILITIES_SCHEMA,
         "protocol": v4.PROTOCOL_V4_VERSION,
         "engineVersion": info["engine_version"],
-        "features": list(info["supported_ops"]),
+        "features": list(_WORKER_SUPPORTED_OPS),
         "maxPayloadBytes": MAX_REQUEST_BYTES,
     }
 
@@ -241,12 +258,19 @@ def _version() -> dict:
     from tameru import protocol
 
     info = protocol.version_info()
-    return {
+    reply = {
         **info,
         "engine_version": info["engine"],
         "vendored_from": getattr(tameru, "VENDORED_FROM", None),
         "python": ".".join(str(part) for part in sys.version_info[:3]),
     }
+    if _has_v4():
+        # the vendored schema's PROTOCOL_VERSION stays at 3 for the legacy
+        # request wire; this worker additionally speaks v4, so it reports the
+        # higher number and lets the host negotiate capabilities.
+        from tameru.protocol import v4
+        reply["protocol"] = v4.PROTOCOL_V4_VERSION
+    return reply
 
 
 def handle(request: object) -> tuple[object, dict, bool]:
