@@ -482,18 +482,15 @@ class ManifestSchemaTest(unittest.TestCase):
         manifest["exceptions"] = [{
             "path": "notes.txt", "reason": "host note", "approved_by": "lead",
         }]
-        manifest["module_map"] = {"tameru.api": "tameru.api"}
+        manifest["module_map"] = {
+            "version": 1,
+            "components": {"C13": ["tameru.runtime.session"]},
+        }
         self.assertEqual(self._problems(manifest, vendor), [])
 
     def test_non_dict_module_map_rejected(self) -> None:
         manifest, vendor = self._valid()
         manifest["module_map"] = ["tameru.api"]
-        problems = self._problems(manifest, vendor)
-        self.assertTrue(any("module_map" in p for p in problems), problems)
-
-    def test_module_map_with_non_string_values_rejected(self) -> None:
-        manifest, vendor = self._valid()
-        manifest["module_map"] = {"tameru.api": 4}
         problems = self._problems(manifest, vendor)
         self.assertTrue(any("module_map" in p for p in problems), problems)
 
