@@ -1,13 +1,34 @@
 """Prove that vendor/tameru/ is the engine, byte for byte.
 
     python scripts/check_vendored.py --engine "D:/Development Projects/Tameru"
+    python scripts/check_vendored.py --manifest tameru.vendor-manifest.json
+    python scripts/check_vendored.py --engine ... --vendor-dir DIR   # testing
 
-Reads the commit from VENDORED_FROM in vendor/tameru/__init__.py and compares every vendor/tameru/ file, Python modules and package data
-such as presets.json (except the plugin-owned __init__.py), with `git show <commit>:src/tameru/<file>` in the engine checkout. Exits 1 on any difference, a missing file, or a stale file.
+``--engine`` reads the commit from ``VENDORED_FROM`` in ``vendor/tameru/__init__.py``
+and compares every vendored file with ``git show <commit>:src/tameru/<file>`` in the
+engine checkout — recursively, so both the flat v1.10.x tree and the nested v2
+package tree (``runtime/``, ``context_planner/``, schema ``.json`` files, nested
+``__init__.py``) verify identically. Only the ROOT ``__init__.py``/``__main__.py``
+of ``src/tameru`` are harness-owned and skipped; nested package ``__init__.py``
+files are upstream-owned and must match. ``__pycache__``/``*.pyc`` and the
+host-owned root ``__init__.py``/``VENDORED.json`` are never compared. Symlinks,
+path-traversal entries and case-colliding relative paths are rejected, and bytes
+compare LF-normalised.
+
+``--manifest`` verifies a ``tameru.vendor-manifest/1`` document instead: schema,
+engine commit/digest shape, a recomputed canonical file-inventory digest (the
+same formula as the engine's ``scripts/vendor_manifest.py``), the manifest's own
+``denylisted`` entries against its engine fields, per-file SHA-256/size parity on
+LF-normalised bytes, and unexpected extra files. Both modes are exposed as pure
+helpers (``verify_against_engine``/``verify_against_manifest``) returning problem
+strings so tests can exercise them directly.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
 import re
 import subprocess
 import sys
@@ -16,34 +37,388 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 VENDOR = ROOT / "vendor" / "tameru"
 
+SCHEMA_ID = "tameru.vendor-manifest/1"
+HOST_OWNED = ("__init__.py", "VENDORED.json")
+_SKIP_DIRS = {"__pycache__"}
+_DATA_SUFFIXES = {".py", ".json"}
+
+_PATH_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+_VENDORED_FROM_RE = re.compile(r'VENDORED_FROM\s*=\s*"([0-9a-f]{40})"')
+_DENYLIST_KINDS = ("version", "provenance_label", "commit")
+
 
 def git(engine: Path, *args: str) -> bytes:
-    return subprocess.run(["git", "-C", str(engine), *args], check=True, capture_output=True).stdout
+    return subprocess.run(
+        ["git", "-C", str(engine), *args], check=True,
+        capture_output=True).stdout
+
+
+def _lf(data: bytes) -> bytes:
+    """LF-normalised bytes: vendored copies compare equal across platforms."""
+    return data.replace(b"\r\n", b"\n")
+
+
+def _path_ok(rel: object) -> bool:
+    """A safe relative POSIX path: no traversal, no leading slash, manifest grammar."""
+    if not isinstance(rel, str) or not rel:
+        return False
+    if rel.startswith(("/", "\\")) or "\\" in rel:
+        return False
+    parts = rel.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    return bool(_PATH_RE.match(rel))
+
+
+def _rel_under_tameru(engine_path: str) -> str | None:
+    """``src/tameru/<rel>`` -> ``<rel>``; None outside the package."""
+    prefix = "src/tameru/"
+    if engine_path.startswith(prefix):
+        return engine_path[len(prefix):]
+    return None
+
+
+def _engine_inventory(engine: Path, commit: str) -> dict[str, str]:
+    """Every upstream-owned file under ``src/tameru`` at ``commit``:
+    ``<rel>`` -> repo path. Recursive; only the ROOT ``__init__.py`` and
+    ``__main__.py`` are harness-owned and skipped — nested package
+    ``__init__.py`` files are upstream-owned."""
+    out: dict[str, str] = {}
+    listing = git(
+        engine, "ls-tree", "-r", "--name-only", commit, "src/tameru"
+    ).decode("utf-8").splitlines()
+    for line in listing:
+        rel = _rel_under_tameru(line)
+        if rel is None:
+            continue
+        parts = rel.split("/")
+        if any(part.startswith(".") or part in _SKIP_DIRS for part in parts):
+            continue
+        suffix = Path(rel).suffix
+        if suffix not in _DATA_SUFFIXES:
+            continue
+        if "/" not in rel and rel in ("__init__.py", "__main__.py"):
+            continue
+        out[rel] = line
+    return dict(sorted(out.items()))
+
+
+def _iter_vendor_files(vendor_dir: Path) -> tuple[dict[str, Path], list[str]]:
+    """Walk ``vendor_dir`` for regular files: rel -> path, plus structural
+    problems (symlinks, case-colliding relative paths). Ignores
+    ``__pycache__``/``*.pyc`` and the host-owned root ``__init__.py`` /
+    ``VENDORED.json`` — nested ``__init__.py`` files ARE vendored content."""
+    files: dict[str, Path] = {}
+    problems: list[str] = []
+    folded: dict[str, str] = {}
+    for dirpath, dirnames, filenames in os.walk(vendor_dir, followlinks=False):
+        base = Path(dirpath)
+        rel_base = base.relative_to(vendor_dir).as_posix()
+        kept_dirs: list[str] = []
+        for name in dirnames:
+            child = base / name
+            rel = name if rel_base == "." else f"{rel_base}/{name}"
+            if child.is_symlink():
+                problems.append(f"symlink: {rel}")
+                continue
+            if name in _SKIP_DIRS or name.startswith("."):
+                continue
+            kept_dirs.append(name)
+        dirnames[:] = kept_dirs
+        for name in filenames:
+            child = base / name
+            rel = name if rel_base == "." else f"{rel_base}/{name}"
+            if child.is_symlink():
+                problems.append(f"symlink: {rel}")
+                continue
+            if not child.is_file():
+                continue
+            if "__pycache__" in child.relative_to(vendor_dir).parts \
+                    or child.suffix == ".pyc":
+                continue
+            if rel_base == "." and rel in HOST_OWNED:
+                continue
+            key = rel.casefold()
+            if key in folded and folded[key] != rel:
+                problems.append(f"case-collision: {rel}")
+                continue
+            folded[key] = rel
+            files[rel] = child
+    return dict(sorted(files.items())), problems
+
+
+def _vendored_from(vendor_dir: Path) -> str | None:
+    init = vendor_dir / "__init__.py"
+    if not init.is_file():
+        return None
+    match = _VENDORED_FROM_RE.search(init.read_text(encoding="utf-8"))
+    return match.group(1) if match else None
+
+
+def verify_against_engine(engine_repo: Path, vendor_dir: Path) -> list[str]:
+    """Byte-parity of ``vendor_dir`` against ``src/tameru`` at the commit
+    named by ``VENDORED_FROM`` — recursively, flat v1 and nested v2 alike.
+    Returns problem strings; empty means clean."""
+    engine_repo = Path(engine_repo)
+    vendor_dir = Path(vendor_dir)
+    commit = _vendored_from(vendor_dir)
+    if commit is None:
+        return ["VENDORED_FROM is missing or not a 40-character commit"]
+    upstream = _engine_inventory(engine_repo, commit)
+    ours, problems = _iter_vendor_files(vendor_dir)
+    upstream_names = set(upstream)
+    ours_names = set(ours)
+    problems += [f"missing: {rel}" for rel in sorted(upstream_names - ours_names)]
+    problems += [f"stale: {rel}" for rel in sorted(ours_names - upstream_names)]
+    for rel in sorted(upstream_names & ours_names):
+        expected = _lf(git(engine_repo, "show", f"{commit}:{upstream[rel]}"))
+        actual = _lf(ours[rel].read_bytes())
+        if expected != actual:
+            problems.append(f"differs: {rel}")
+    return problems
+
+
+# ------------------------------------------------------------- manifest mode
+
+
+def _canonical_digest(entries: list[dict]) -> str:
+    """SHA-256 of the canonical JSON file inventory — engine-owned entries
+    only. Identical formula to the engine's ``scripts/vendor_manifest.py``:
+    the ``manifest_digest`` field itself is not a file entry, so it is
+    excluded by construction."""
+    inventory = [
+        {"path": e["path"], "sha256": e["sha256"], "size": e["size"]}
+        for e in entries
+        if e.get("owner", "engine") == "engine"
+    ]
+    canon = json.dumps(
+        inventory, sort_keys=True, separators=(",", ":"),
+        ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(canon).hexdigest()
+
+
+def _denylist_hit(engine: dict, denylist: list) -> str | None:
+    """Reason string when the manifest's own engine fields match a
+    ``denylisted`` entry (``version``/``provenance_label``/``commit``)."""
+    fields = {
+        "version": str(engine.get("version", "")),
+        "provenance_label": str(engine.get("provenance_label", "")),
+        "commit": str(engine.get("commit", "")),
+    }
+    for entry in denylist:
+        if not isinstance(entry, dict):
+            continue
+        kind = entry.get("kind", "version")
+        value = entry.get("value", "")
+        if kind in fields and fields[kind] == value:
+            return str(entry.get("reason") or f"{kind} {value!r} is denylisted")
+    return None
+
+
+def _validate_manifest(manifest: object) -> list[str]:
+    """Structural problems with an untrusted ``tameru.vendor-manifest/1``
+    document. Empty means structurally sound (parity is checked separately)."""
+    problems: list[str] = []
+    if not isinstance(manifest, dict):
+        return ["manifest: not a JSON object"]
+    if manifest.get("schema") != SCHEMA_ID:
+        problems.append(
+            f"manifest: schema is {manifest.get('schema')!r}, "
+            f"expected {SCHEMA_ID!r}")
+    engine = manifest.get("engine")
+    if not isinstance(engine, dict):
+        problems.append("manifest: missing engine object")
+        engine = {}
+    commit = engine.get("commit")
+    if not isinstance(commit, str) or not _COMMIT_RE.match(commit):
+        problems.append("manifest: engine.commit is not a 40-char hex sha")
+    digest = engine.get("manifest_digest")
+    if not isinstance(digest, str) or not _SHA256_RE.match(digest):
+        problems.append("manifest: engine.manifest_digest is not a sha256")
+    for key in ("version", "provenance_label"):
+        if key in engine and not isinstance(engine[key], str):
+            problems.append(f"manifest: engine.{key} is not a string")
+    files = manifest.get("files")
+    if not isinstance(files, list):
+        problems.append("manifest: missing files array")
+        files = []
+    seen: set[str] = set()
+    folded: dict[str, str] = {}
+    for i, entry in enumerate(files):
+        if not isinstance(entry, dict):
+            problems.append(f"manifest: files[{i}] is not an object")
+            continue
+        rel = entry.get("path")
+        if not _path_ok(rel):
+            problems.append(
+                f"manifest: files[{i}] has an unsafe or missing path: {rel!r}")
+            continue
+        assert isinstance(rel, str)
+        if rel in seen:
+            problems.append(f"manifest: duplicate path {rel!r}")
+        seen.add(rel)
+        key = rel.casefold()
+        if key in folded and folded[key] != rel:
+            problems.append(
+                f"manifest: case-colliding paths {folded[key]!r} and {rel!r}")
+        folded[key] = rel
+        owner = entry.get("owner", "engine")
+        if owner not in ("engine", "host"):
+            problems.append(f"manifest: files[{i}] bad owner {owner!r}")
+        if owner == "engine":
+            if not _SHA256_RE.match(str(entry.get("sha256", ""))):
+                problems.append(f"manifest: {rel}: missing/invalid sha256")
+            if not (isinstance(entry.get("size"), int)
+                    and not isinstance(entry.get("size"), bool)
+                    and entry["size"] >= 0):
+                problems.append(f"manifest: {rel}: missing/invalid size")
+    exceptions = manifest.get("exceptions")
+    if exceptions is not None:
+        if not isinstance(exceptions, list):
+            problems.append("manifest: exceptions is not an array")
+        else:
+            for i, exc in enumerate(exceptions):
+                if not isinstance(exc, dict) or not _path_ok(exc.get("path")):
+                    problems.append(
+                        f"manifest: exceptions[{i}] has an unsafe path")
+    denylisted = manifest.get("denylisted")
+    if denylisted is not None:
+        if not isinstance(denylisted, list):
+            problems.append("manifest: denylisted is not an array")
+        else:
+            for i, ent in enumerate(denylisted):
+                if not isinstance(ent, dict) \
+                        or ent.get("kind") not in _DENYLIST_KINDS \
+                        or not isinstance(ent.get("value"), str):
+                    problems.append(f"manifest: denylisted[{i}] is malformed")
+    return problems
+
+
+def verify_against_manifest(manifest_path: Path, vendor_dir: Path) -> list[str]:
+    """Verify ``vendor_dir`` against a ``tameru.vendor-manifest/1`` document:
+    schema and engine identity, the recomputed canonical inventory digest,
+    the manifest's own denylist, per-file LF-normalised SHA-256/size parity,
+    and unexpected extra files. Returns problem strings; empty means clean."""
+    manifest_path = Path(manifest_path)
+    vendor_dir = Path(vendor_dir)
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return [f"manifest: unreadable: {error}"]
+    problems = _validate_manifest(manifest)
+    if problems:
+        return problems
+    assert isinstance(manifest, dict)
+    engine = manifest["engine"]
+    assert isinstance(engine, dict)
+    files = manifest["files"]
+    assert isinstance(files, list)
+
+    actual_digest = _canonical_digest([e for e in files if isinstance(e, dict)])
+    if actual_digest != engine["manifest_digest"]:
+        problems.append(
+            "manifest: manifest_digest does not match the file inventory "
+            "(manifest was doctored or generated inconsistently)")
+    hit = _denylist_hit(engine, manifest.get("denylisted") or [])
+    if hit:
+        problems.append(f"denylisted: {hit}")
+    if problems:
+        return problems
+
+    listed_paths: set[str] = set()
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        rel = entry["path"]
+        listed_paths.add(rel)
+        if entry.get("owner", "engine") != "engine":
+            continue
+        target = vendor_dir / rel
+        if target.is_symlink():
+            problems.append(f"symlink: {rel}")
+            continue
+        if not target.is_file():
+            problems.append(f"missing: {rel}")
+            continue
+        payload = _lf(target.read_bytes())
+        if len(payload) != entry["size"] \
+                or hashlib.sha256(payload).hexdigest() != entry["sha256"]:
+            problems.append(f"differs: {rel}")
+
+    exception_paths = {
+        exc["path"] for exc in (manifest.get("exceptions") or [])
+        if isinstance(exc, dict) and _path_ok(exc.get("path"))
+    }
+    allowed = listed_paths | set(HOST_OWNED) | exception_paths
+    seen: set[str] = set()
+    if vendor_dir.is_dir():
+        for dirpath, dirnames, filenames in os.walk(
+                vendor_dir, followlinks=False):
+            base = Path(dirpath)
+            rel_base = base.relative_to(vendor_dir).as_posix()
+            kept: list[str] = []
+            for name in dirnames:
+                child = base / name
+                rel = name if rel_base == "." else f"{rel_base}/{name}"
+                if child.is_symlink():
+                    problems.append(f"symlink: {rel}")
+                    continue
+                if name in _SKIP_DIRS or name.startswith("."):
+                    continue
+                kept.append(name)
+            dirnames[:] = kept
+            for name in filenames:
+                child = base / name
+                rel = name if rel_base == "." else f"{rel_base}/{name}"
+                if child.is_symlink():
+                    problems.append(f"symlink: {rel}")
+                    continue
+                if not child.is_file():
+                    continue
+                if "__pycache__" in child.relative_to(vendor_dir).parts \
+                        or child.suffix == ".pyc":
+                    continue
+                key = rel.casefold()
+                if key in seen:
+                    problems.append(f"case-collision: {rel}")
+                    continue
+                seen.add(key)
+                if rel not in allowed:
+                    problems.append(f"extra: {rel}")
+    return problems
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--engine", required=True, help="path to a tameru-compaction-system checkout")
-    engine = Path(parser.parse_args().engine)
-    match = re.search(r'VENDORED_FROM\s*=\s*"([0-9a-f]{40})"', (VENDOR / "__init__.py").read_text(encoding="utf-8"))
-    if not match:
-        print("VENDORED_FROM is missing or not a 40-character commit")
-        return 1
-    commit = match.group(1)
-    upstream = {
-        line.rsplit("/", 1)[-1]
-        for line in git(engine, "ls-tree", "-r", "--name-only", commit, "src/tameru").decode().splitlines()
-        if line.count("/") == 2 and not line.endswith("/__init__.py") and not line.endswith(".pyc")
-    }
-    ours = {p.name for p in VENDOR.iterdir() if p.is_file() and p.name != "__init__.py" and p.suffix != ".pyc"}
-    problems = [f"missing: {n}" for n in sorted(upstream - ours)] + [f"stale: {n}" for n in sorted(ours - upstream)]
-    for name in sorted(upstream & ours):
-        if git(engine, "show", f"{commit}:src/tameru/{name}") != (VENDOR / name).read_bytes():
-            problems.append(f"differs: {name}")
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument(
+        "--engine",
+        help="path to a tameru engine checkout (compares src/tameru at "
+             "the VENDORED_FROM commit)")
+    group.add_argument(
+        "--manifest",
+        help="path to a tameru.vendor-manifest/1 JSON document")
+    parser.add_argument(
+        "--vendor-dir",
+        default=str(VENDOR),
+        help="vendored directory to verify (default: vendor/tameru)")
+    args = parser.parse_args()
+    vendor_dir = Path(args.vendor_dir)
+    if args.engine:
+        problems = verify_against_engine(Path(args.engine), vendor_dir)
+        label = f"engine {args.engine}"
+    else:
+        problems = verify_against_manifest(Path(args.manifest), vendor_dir)
+        label = f"manifest {args.manifest}"
     for problem in problems:
         print(problem)
-    print(f"vendor/tameru matches engine commit {commit[:7]}" if not problems else f"{len(problems)} problem(s) against {commit[:7]}")
-    return 1 if problems else 0
+    if problems:
+        print(f"{len(problems)} problem(s) against {label}")
+        return 1
+    print(f"vendor/tameru matches {label}")
+    return 0
 
 
 if __name__ == "__main__":
