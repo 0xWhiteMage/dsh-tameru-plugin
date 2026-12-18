@@ -52,8 +52,9 @@ export interface Trail {
   /** How many tool calls failed, by tool name. Never any text of an error. */
   failed: Map<string, number>
   /** Path to the tool-call id that named it, so a call that never produced a result can be dropped (an intent, not an act). One entry per
-   *  call, not per path: a later call on the same path must not replace an earlier completed one's state. */
-  pending: Array<{ path: string; callId: string; op: 'read' | 'edited' }>
+   *  call, not per path: a later call on the same path must not replace an earlier completed one's state. `resulted` is set only by the
+   *  result event for that invocation, not merely by another invocation reusing its id. */
+  pending: Array<{ path: string; callId: string; op: 'read' | 'edited'; resulted?: boolean }>
   /** Internal count giving each redacted command its own map key; never rendered. */
   redacted?: number
 }
@@ -103,9 +104,9 @@ function parseArgs(raw: unknown): Record<string, unknown> {
 
 /**
  * Fold the facts of one message into a trail. A file is recorded only when its tool call actually produced a result: a call in an
- * aborted step that never ran is an intent, not an act. `resulted` collects the call ids that produced a result in this span.
+ * aborted step that never ran is an intent, not an act.
  */
-export function noteMessage(trail: Trail, message: Message, calls: Map<string, { name: string; failed?: boolean; command?: string }>, resulted?: Set<string>, settled: Set<string> = new Set()): void {
+export function noteMessage(trail: Trail, message: Message, calls: Map<string, { name: string; failed?: boolean; command?: string }>, settled: Set<string> = new Set()): void {
   if (message.role === 'assistant') {
     for (const block of contentBlocks(message) ?? []) {
       if (block.type !== 'tool-call' || typeof block.id !== 'string') continue
@@ -133,11 +134,15 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
   } else if (message.role === 'tool') {
     // Only the fact of a failure and the tool's registered name are recorded. The error's text is tool output: it is never copied.
     const callId = message.toolCallId ?? message.source?.callId
-    if (typeof callId === 'string' && resulted) resulted.add(callId)
     const call = typeof callId === 'string' ? calls.get(callId) : undefined
     // The invocation that owned this id has its result now, whatever the result says, so a later one may reuse the id without inheriting
-    // this verdict. This must happen for a successful result too, or the id would stay with the first invocation for ever.
-    if (typeof callId === 'string') settled.add(callId)
+    // this verdict. This must happen for a successful result too, or the id would stay with the first invocation for ever. Mark every
+    // waiting entry with the id: repeated assistant blocks for that invocation share its result, while entries a reused id adds later
+    // remain unmarked until their own result.
+    if (typeof callId === 'string') {
+      settled.add(callId)
+      for (const entry of trail.pending) if (entry.callId === callId && entry.resulted !== true) entry.resulted = true
+    }
     if (message.isError !== true) return
     if (call) call.failed = true
     // The command this result belongs to: the one the invocation that owned the id named, so a reused id marks the right command.
@@ -154,8 +159,8 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
  * either — an aborted edit must not make a completed read look `(edited)`. (Command failures are attributed inside `noteMessage`, where the
  * invocation that owned a reused id is known.)
  */
-export function markFailures(trail: Trail, resulted: Set<string>): void {
-  const survivors = trail.pending.filter(call => resulted.has(call.callId))
+export function markFailures(trail: Trail): void {
+  const survivors = trail.pending.filter(call => call.resulted === true)
   const named = new Set(trail.pending.map(call => call.path))
   const kept = new Set(survivors.map(call => call.path))
   // A path carried forward from an earlier note has no pending entry of its own, so it is never dropped here; only paths named by a call in
@@ -292,7 +297,6 @@ export function scanForTrail(session: SessionLike, state: TrailState): string | 
       if (state.owed) parseTrail(state.owed, trail)
       const messages: Message[] = []
       const calls = new Map<string, { name: string; failed?: boolean }>()
-      const resulted = new Set<string>()
       const settled = new Set<string>()
       for (const shadowed of summary?.shadowedSeqs ?? []) {
         const shadowEvent = session.eventAt(shadowed)
@@ -302,10 +306,10 @@ export function scanForTrail(session: SessionLike, state: TrailState): string | 
         if (isTrailNote(message)) parseTrail(textOnly(message)!, trail)
         else {
           messages.push(message)
-          noteMessage(trail, message, calls, resulted, settled)
+          noteMessage(trail, message, calls, settled)
         }
       }
-      markFailures(trail, resulted)
+      markFailures(trail)
       if (!isEmpty(trail)) state.owed = renderTrail(trail)
     }
   }
