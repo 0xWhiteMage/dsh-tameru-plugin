@@ -53,8 +53,9 @@ export interface Trail {
   failed: Map<string, number>
   /** Path to the tool-call id that named it, so a call that never produced a result can be dropped (an intent, not an act). One entry per
    *  call, not per path: a later call on the same path must not replace an earlier completed one's state. `resulted` is set only by the
-   *  result event for that invocation, not merely by another invocation reusing its id. */
-  pending: Array<{ path: string; callId: string; op: 'read' | 'edited'; resulted?: boolean }>
+   *  result event for that invocation, not merely by another invocation reusing its id. `superseded` is set when the id appears again
+   *  first, which may mean an aborted invocation was abandoned and the id was reused. */
+  pending: Array<{ path: string; callId: string; op: 'read' | 'edited'; resulted?: boolean; superseded?: boolean }>
   /** Internal count giving each redacted command its own map key; never rendered. */
   redacted?: number
 }
@@ -114,6 +115,9 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
       const args = parseArgs(block.arguments)
       const shownCommand = typeof args.command === 'string' ? safeCommand(args.command) : undefined
       const command = shownCommand === REDACTED ? nextRedactedKey(trail) : shownCommand
+      // A repeated id may be a new invocation after the first was aborted. Earlier unresolved entries are never settled now; if this is
+      // the same invocation repeated, its own entry below carries the same file fact instead.
+      for (const entry of trail.pending) if (entry.callId === block.id) entry.superseded = true
       // A call id can be REUSED by a later invocation. Once the earlier one has its result (`settled`), the id belongs to the new one and
       // takes the new tool name and command; before that it is the same invocation still waiting, so they are kept. Either way the entry
       // exists.
@@ -136,12 +140,11 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
     const callId = message.toolCallId ?? message.source?.callId
     const call = typeof callId === 'string' ? calls.get(callId) : undefined
     // The invocation that owned this id has its result now, whatever the result says, so a later one may reuse the id without inheriting
-    // this verdict. This must happen for a successful result too, or the id would stay with the first invocation for ever. Mark every
-    // waiting entry with the id: repeated assistant blocks for that invocation share its result, while entries a reused id adds later
-    // remain unmarked until their own result.
+    // this verdict. This must happen for a successful result too, or the id would stay with the first invocation for ever. Entries
+    // superseded by an unresolved repeat of the id stay unresolved: the result cannot be shown to belong to their invocation.
     if (typeof callId === 'string') {
       settled.add(callId)
-      for (const entry of trail.pending) if (entry.callId === callId && entry.resulted !== true) entry.resulted = true
+      for (const entry of trail.pending) if (entry.callId === callId && entry.resulted !== true && entry.superseded !== true) entry.resulted = true
     }
     if (message.isError !== true) return
     if (call) call.failed = true

@@ -306,6 +306,21 @@ test('a reused call id gives its failure to the invocation that produced it', ()
   assert.doesNotMatch(note, /failed: npm run lint/, 'the earlier command does not inherit the later failure')
 })
 
+test('a reused call id after an aborted file call attributes the result to the later invocation', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  const settled = new Set<string>()
+  const call = (name: string, path: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name, arguments: JSON.stringify({ path }) }] })
+  const result = (name: string) => ({ role: 'tool', toolCallId: 'dup', source: { kind: 'tool', name }, content: [{ type: 'text', text: 'ok' }] })
+  noteMessage(trail, call('edit_file', 'src/aborted.ts'), calls, settled)
+  noteMessage(trail, call('read_file', 'src/completed.ts'), calls, settled)
+  noteMessage(trail, result('read_file'), calls, settled)
+  markFailures(trail)
+  const note = renderTrail(trail)
+  assert.match(note, /src\/completed\.ts \(read\)/, 'the completed later invocation is recorded')
+  assert.ok(!note.includes('src/aborted.ts'), 'the aborted earlier invocation is not validated by the later result')
+})
+
 test('a reused call id does not validate a later aborted file call', () => {
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()
