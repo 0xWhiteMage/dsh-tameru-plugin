@@ -306,6 +306,22 @@ test('a reused call id gives its failure to the invocation that produced it', ()
   assert.doesNotMatch(note, /failed: npm run lint/, 'the earlier command does not inherit the later failure')
 })
 
+test('a reused call id after an aborted command call attributes failure to the later invocation', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  const settled = new Set<string>()
+  const call = (name: string, command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name, arguments: JSON.stringify({ command }) }] })
+  const result = (isError: boolean) => ({ role: 'tool', toolCallId: 'dup', isError, source: { kind: 'tool', name: 'pwsh' }, content: [{ type: 'text', text: 'x' }] })
+  noteMessage(trail, call('bash', 'npm run lint'), calls, settled)
+  noteMessage(trail, call('pwsh', 'npm test'), calls, settled)
+  noteMessage(trail, result(true), calls, settled)
+  const note = renderTrail(trail)
+  assert.match(note, /failed: npm test/, 'the completing invocation owns the failure')
+  assert.doesNotMatch(note, /failed: npm run lint/, 'the aborted invocation does not inherit it')
+  assert.match(note, /pwsh \(1 failed\)/, 'the completing tool owns the failed count')
+  assert.ok(!note.includes('bash (1 failed)'), 'the aborted tool does not own the failed count')
+})
+
 test('a reused call id after an aborted file call attributes the result to the later invocation', () => {
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()

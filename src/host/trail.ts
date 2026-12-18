@@ -118,10 +118,10 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
       // A repeated id may be a new invocation after the first was aborted. Earlier unresolved entries are never settled now; if this is
       // the same invocation repeated, its own entry below carries the same file fact instead.
       for (const entry of trail.pending) if (entry.callId === block.id) entry.superseded = true
-      // A call id can be REUSED by a later invocation. Once the earlier one has its result (`settled`), the id belongs to the new one and
-      // takes the new tool name and command; before that it is the same invocation still waiting, so they are kept. Either way the entry
-      // exists.
-      if (settled.has(block.id) || !calls.has(block.id)) calls.set(block.id, { name, ...(command === undefined ? {} : { command }) })
+      // A call id can be REUSED by a later invocation. As with the file entries above, an unresolved repeat may be a new invocation
+      // after the first was aborted, so the latest occurrence owns the next result either way; when it is only the host repeating one
+      // pending invocation, the name and command are the same fact again.
+      calls.set(block.id, { name, ...(command === undefined ? {} : { command }) })
       const pathValue = PATH_KEYS.map(key => args[key]).find((value): value is string => typeof value === 'string' && value.length > 0)
       if (pathValue) {
         const path = safeLine(pathValue)
