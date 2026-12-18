@@ -27,6 +27,7 @@ test('commands carrying explicit password flags are redacted before they are bou
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()
   const call = (id: string, command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name: 'bash', arguments: JSON.stringify({ command }) }] })
+  const result = (id: string) => ({ role: 'tool', toolCallId: id, source: { kind: 'tool', name: 'bash' }, content: [{ type: 'text', text: 'ok' }] })
   for (const [id, command] of [
     ['ssh', 'sshpass -p hunter22 ssh host'],
     ['seven', '7z x -pcorrecthorse archive.7z'],
@@ -44,8 +45,13 @@ test('commands carrying explicit password flags are redacted before they are bou
     ['quoted', `sshpass '-p' 'hunter22' ssh host`],
     ['quoted-tool', `sshpas''s -p hunter22 ssh host`],
     ['escaped-tool', `sshpas\\s -p hunter22 ssh host`],
-  ] as const) noteMessage(trail, call(id, command), calls)
+  ] as const) {
+    noteMessage(trail, call(id, command), calls)
+    noteMessage(trail, result(id), calls)
+  }
   noteMessage(trail, call('plain', 'npm test -- -print'), calls)
+  noteMessage(trail, result('plain'), calls)
+  markFailures(trail)
   const note = renderTrail(trail)
   for (const secret of ['hunter22', 'correcthorse', 'mypass12']) assert.ok(!note.includes(secret), `${secret} must not reach the Artifact Trail`)
   assert.ok(note.includes("[redacted]"))
@@ -213,6 +219,7 @@ test('different redacted commands keep their own failure status through carry-fo
   noteMessage(trail, result('ok', false), calls)
   noteMessage(trail, call('bad', 'sshpass -p correcthorse ssh two'), calls)
   noteMessage(trail, result('bad', true), calls)
+  markFailures(trail)
 
   const note = renderTrail(trail)
   const lines = note.split('\n').filter(line => line.includes('[redacted]'))
@@ -242,19 +249,40 @@ test('a chat seen for the first time is not handed a trail for a compaction from
 test('a tool call with no result is not recorded as a file the agent touched', () => {
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()
-  const settled = new Set<string>()
   const call = (id: string, name: string, args: Record<string, unknown>) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name, arguments: JSON.stringify(args) }] })
   const result = (id: string, name: string) => ({ role: 'tool', toolCallId: id, source: { kind: 'tool', name }, content: [{ type: 'text', text: 'ok' }] })
   // An aborted call: the assistant asked, no result ever came.
-  noteMessage(trail, call('aborted', 'read_file', { path: '/etc/shadow' }), calls, settled)
+  noteMessage(trail, call('aborted', 'read_file', { path: '/etc/shadow' }), calls)
   // A call that did run.
-  noteMessage(trail, call('ran', 'edit_file', { path: 'src/real.ts' }), calls, settled)
-  noteMessage(trail, result('ran', 'edit_file'), calls, settled)
+  noteMessage(trail, call('ran', 'edit_file', { path: 'src/real.ts' }), calls)
+  noteMessage(trail, result('ran', 'edit_file'), calls)
   // The same pass `markFailures` runs.
   markFailures(trail)
   const note = renderTrail(trail)
   assert.ok(!note.includes('/etc/shadow'), 'the aborted call is not recorded as an act')
   assert.match(note, /src\/real\.ts \(edited\)/, 'the call that ran is recorded')
+})
+
+test('a command call with no result is not recorded as a command the agent ran', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  const call = (id: string, command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name: 'bash', arguments: JSON.stringify({ command }) }] })
+  const result = (id: string) => ({ role: 'tool', toolCallId: id, source: { kind: 'tool', name: 'bash' }, content: [{ type: 'text', text: 'ok' }] })
+  noteMessage(trail, call('aborted', 'rm -rf build'), calls)
+  noteMessage(trail, call('ran', 'npm test'), calls)
+  noteMessage(trail, result('ran'), calls)
+  markFailures(trail)
+  const note = renderTrail(trail)
+  assert.ok(!note.includes('rm -rf build'), 'the aborted command is not recorded as an act')
+  assert.match(note, /ok: npm test/, 'the completed command is recorded')
+
+  const carried = emptyTrail()
+  const prior = emptyTrail()
+  prior.commands.set('make build', false)
+  parseTrail(renderTrail(prior), carried)
+  noteMessage(carried, call('repeat-aborted', 'make build'), calls)
+  markFailures(carried)
+  assert.match(renderTrail(carried), /ok: make build/, 'an aborted repeat does not erase a carried fact')
 })
 
 // Each call is judged against its OWN result: an aborted call on a path an earlier completed call really touched must not erase that path,
@@ -263,10 +291,9 @@ test('an aborted call on a path does not erase the evidence of an earlier comple
   const build = (order: Array<{ id: string; name: string; path: string; result: boolean }>) => {
     const trail = emptyTrail()
     const calls = new Map<string, { name: string; failed?: boolean }>()
-    const settled = new Set<string>()
     for (const step of order) {
-      noteMessage(trail, { role: 'assistant', content: [{ type: 'tool-call', id: step.id, name: step.name, arguments: JSON.stringify({ path: step.path }) }] }, calls, settled)
-      if (step.result) noteMessage(trail, { role: 'tool', toolCallId: step.id, source: { kind: 'tool', name: step.name }, content: [{ type: 'text', text: 'ok' }] }, calls, settled)
+      noteMessage(trail, { role: 'assistant', content: [{ type: 'tool-call', id: step.id, name: step.name, arguments: JSON.stringify({ path: step.path }) }] }, calls)
+      if (step.result) noteMessage(trail, { role: 'tool', toolCallId: step.id, source: { kind: 'tool', name: step.name }, content: [{ type: 'text', text: 'ok' }] }, calls)
     }
     markFailures(trail)
     return renderTrail(trail)
@@ -287,19 +314,39 @@ test('an aborted call on a path does not erase the evidence of an earlier comple
   assert.doesNotMatch(abortedThenCompleted, /\(edited\)/, 'the aborted edit is not')
 })
 
+test('an aborted or narrower repeat does not erase carried file evidence', () => {
+  const prior = emptyTrail()
+  prior.files.set('src/config.ts', new Set(['edited']))
+  const text = renderTrail(prior)
+
+  const completed = emptyTrail()
+  parseTrail(text, completed)
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  noteMessage(completed, { role: 'assistant', content: [{ type: 'tool-call', id: 'read', name: 'read_file', arguments: JSON.stringify({ path: 'src/config.ts' }) }] }, calls)
+  noteMessage(completed, { role: 'tool', toolCallId: 'read', source: { kind: 'tool', name: 'read_file' }, content: [{ type: 'text', text: 'ok' }] }, calls)
+  markFailures(completed)
+  assert.match(renderTrail(completed), /src\/config\.ts \(edited, read\)/, 'the completed read merges with the carried edit')
+
+  const aborted = emptyTrail()
+  parseTrail(text, aborted)
+  noteMessage(aborted, { role: 'assistant', content: [{ type: 'tool-call', id: 'aborted', name: 'read_file', arguments: JSON.stringify({ path: 'src/config.ts' }) }] }, calls)
+  markFailures(aborted)
+  assert.match(renderTrail(aborted), /src\/config\.ts \(edited\)/, 'the aborted repeat leaves the carried edit intact')
+})
+
 // A call id reused by a later invocation must not share the earlier invocation's verdict: a failing `npm test` that reuses the id of a
 // successful `npm run lint` must mark `npm test` failed, not `npm run lint`.
 test('a reused call id gives its failure to the invocation that produced it', () => {
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()
-  const settled = new Set<string>()
   const call = (name: string, command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name, arguments: JSON.stringify({ command }) }] })
   const result = (isError: boolean) => ({ role: 'tool', toolCallId: 'dup', isError, source: { kind: 'tool', name: 'bash' }, content: [{ type: 'text', text: 'x' }] })
   // `npm run lint` succeeds, then `npm test` reuses the id and fails.
-  noteMessage(trail, call('bash', 'npm run lint'), calls, settled)
-  noteMessage(trail, result(false), calls, settled)
-  noteMessage(trail, call('bash', 'npm test'), calls, settled)
-  noteMessage(trail, result(true), calls, settled)
+  noteMessage(trail, call('bash', 'npm run lint'), calls)
+  noteMessage(trail, result(false), calls)
+  noteMessage(trail, call('bash', 'npm test'), calls)
+  noteMessage(trail, result(true), calls)
+  markFailures(trail)
   const note = renderTrail(trail)
   assert.match(note, /failed: npm test/, 'the failing invocation is marked')
   assert.match(note, /ok: npm run lint(?:$|\n)/m, 'the successful one is not marked failed')
@@ -309,12 +356,12 @@ test('a reused call id gives its failure to the invocation that produced it', ()
 test('a reused call id after an aborted command call attributes failure to the later invocation', () => {
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()
-  const settled = new Set<string>()
   const call = (name: string, command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name, arguments: JSON.stringify({ command }) }] })
   const result = (isError: boolean) => ({ role: 'tool', toolCallId: 'dup', isError, source: { kind: 'tool', name: 'pwsh' }, content: [{ type: 'text', text: 'x' }] })
-  noteMessage(trail, call('bash', 'npm run lint'), calls, settled)
-  noteMessage(trail, call('pwsh', 'npm test'), calls, settled)
-  noteMessage(trail, result(true), calls, settled)
+  noteMessage(trail, call('bash', 'npm run lint'), calls)
+  noteMessage(trail, call('pwsh', 'npm test'), calls)
+  noteMessage(trail, result(true), calls)
+  markFailures(trail)
   const note = renderTrail(trail)
   assert.match(note, /failed: npm test/, 'the completing invocation owns the failure')
   assert.doesNotMatch(note, /failed: npm run lint/, 'the aborted invocation does not inherit it')
@@ -325,12 +372,11 @@ test('a reused call id after an aborted command call attributes failure to the l
 test('a reused call id after an aborted file call attributes the result to the later invocation', () => {
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()
-  const settled = new Set<string>()
   const call = (name: string, path: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name, arguments: JSON.stringify({ path }) }] })
   const result = (name: string) => ({ role: 'tool', toolCallId: 'dup', source: { kind: 'tool', name }, content: [{ type: 'text', text: 'ok' }] })
-  noteMessage(trail, call('edit_file', 'src/aborted.ts'), calls, settled)
-  noteMessage(trail, call('read_file', 'src/completed.ts'), calls, settled)
-  noteMessage(trail, result('read_file'), calls, settled)
+  noteMessage(trail, call('edit_file', 'src/aborted.ts'), calls)
+  noteMessage(trail, call('read_file', 'src/completed.ts'), calls)
+  noteMessage(trail, result('read_file'), calls)
   markFailures(trail)
   const note = renderTrail(trail)
   assert.match(note, /src\/completed\.ts \(read\)/, 'the completed later invocation is recorded')
@@ -340,12 +386,11 @@ test('a reused call id after an aborted file call attributes the result to the l
 test('a reused call id does not validate a later aborted file call', () => {
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()
-  const settled = new Set<string>()
   const call = (name: string, path: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name, arguments: JSON.stringify({ path }) }] })
   const result = (name: string) => ({ role: 'tool', toolCallId: 'dup', source: { kind: 'tool', name }, content: [{ type: 'text', text: 'ok' }] })
-  noteMessage(trail, call('read_file', 'src/completed.ts'), calls, settled)
-  noteMessage(trail, result('read_file'), calls, settled)
-  noteMessage(trail, call('edit_file', 'src/aborted.ts'), calls, settled)
+  noteMessage(trail, call('read_file', 'src/completed.ts'), calls)
+  noteMessage(trail, result('read_file'), calls)
+  noteMessage(trail, call('edit_file', 'src/aborted.ts'), calls)
   markFailures(trail)
   const note = renderTrail(trail)
   assert.match(note, /src\/completed\.ts \(read\)/, 'the completed call is recorded')
@@ -353,11 +398,10 @@ test('a reused call id does not validate a later aborted file call', () => {
 
   const completedTwice = emptyTrail()
   const completedCalls = new Map<string, { name: string; failed?: boolean }>()
-  const completedSettled = new Set<string>()
-  noteMessage(completedTwice, call('read_file', 'src/first.ts'), completedCalls, completedSettled)
-  noteMessage(completedTwice, result('read_file'), completedCalls, completedSettled)
-  noteMessage(completedTwice, call('edit_file', 'src/second.ts'), completedCalls, completedSettled)
-  noteMessage(completedTwice, result('edit_file'), completedCalls, completedSettled)
+  noteMessage(completedTwice, call('read_file', 'src/first.ts'), completedCalls)
+  noteMessage(completedTwice, result('read_file'), completedCalls)
+  noteMessage(completedTwice, call('edit_file', 'src/second.ts'), completedCalls)
+  noteMessage(completedTwice, result('edit_file'), completedCalls)
   markFailures(completedTwice)
   const completedNote = renderTrail(completedTwice)
   assert.match(completedNote, /src\/first\.ts \(read\)/, 'the first completed call is recorded')
