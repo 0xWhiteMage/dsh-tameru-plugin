@@ -56,9 +56,18 @@ export interface Trail {
   commands: Map<string, boolean>
   /** How many tool calls failed, by tool name. Never any text of an error. */
   failed: Map<string, number>
-  /** Path to the tool-call id that named it, so a call that never produced a result can be dropped (an intent, not an act). One entry per
-   *  call, not per path: a later call on the same path must not replace an earlier completed one's state. */
-  pending: Array<{ path: string; callId: string; op: 'read' | 'edited' }>
+  /** Tool invocations in transcript order. Ids are not unique enough to pair results: some providers reuse one id inside a parallel batch. */
+  invocations: Array<{ index: number; callId: string; name: string; command?: string; turn: number; resulted?: boolean }>
+  /** Internal assistant-turn counter used to distinguish one parallel batch from a later retry. */
+  assistantTurn?: number
+  /** Open invocation indexes by id, in invocation order; internal pairing state only. */
+  openInvocations: Map<string, Set<number>>
+  /** Path to the invocation that named it, so a call that never produced a result can be dropped (an intent, not an act). One entry per
+   *  call, not per path: a later call on the same path must not replace an earlier completed one's state. `carried` entries are facts read
+   *  from an earlier note, so they are already settled. */
+  pending: Array<{ path: string; callId: string; op: 'read' | 'edited'; invocation?: number; resulted?: boolean; carried?: boolean }>
+  /** Command entries tracked by invocation for the same intent-versus-act rule as files. */
+  pendingCommands: Array<{ command: string; callId: string; invocation?: number; resulted?: boolean; carried?: boolean }>
   /** Internal count giving each redacted command its own map key; never rendered. */
   redacted?: number
   /** Entries an earlier rendered note omitted under its caps, carried so the omission stays visible. */
@@ -72,7 +81,7 @@ function nextRedactedKey(trail: Trail): string {
   return `${REDACTED}\u0000${trail.redacted}`
 }
 
-export const emptyTrail = (): Trail => ({ files: new Map(), commands: new Map(), failed: new Map(), pending: [], redacted: 0 })
+export const emptyTrail = (): Trail => ({ files: new Map(), commands: new Map(), failed: new Map(), invocations: [], openInvocations: new Map(), pending: [], pendingCommands: [], redacted: 0 })
 
 /** One short plain line: no control characters, hidden ones shown as `⟦U+XXXX⟧`, no markup that could pass as structure, no tags, bounded length. */
 export function safeLine(text: string, max = LINE_CHARS, carried = false): string {
@@ -110,22 +119,50 @@ function parseArgs(raw: unknown): Record<string, unknown> {
   return {}
 }
 
+/** Pair one result with the oldest invocation still waiting for one. When error rows can be written before valid parallel results,
+ * a matching result tool name is the better evidence; identical duplicate names fall back to transcript order. */
+function claimInvocation(trail: Trail, callId: string, toolName: unknown): number | undefined {
+  const open = trail.openInvocations.get(callId)
+  if (open === undefined || open.size === 0) return undefined
+  let chosen = open.values().next().value as number
+  if (typeof toolName === 'string') {
+    for (const index of open) {
+      if (trail.invocations[index]?.name === toolName) {
+        chosen = index
+        break
+      }
+    }
+  }
+  const invocation = trail.invocations[chosen]
+  if (invocation === undefined) return undefined
+  open.delete(chosen)
+  invocation.resulted = true
+  return chosen
+}
+
 /**
- * Fold the facts of one message into a trail. A file is recorded only when its tool call actually produced a result: a call in an
- * aborted step that never ran is an intent, not an act. `resulted` collects the call ids that produced a result in this span.
+ * Fold the facts of one message into a trail. A file or command is recorded only when its tool call actually produced a result: a call in
+ * an aborted step that never ran is an intent, not an act.
  */
-export function noteMessage(trail: Trail, message: Message, calls: Map<string, { name: string; failed?: boolean; command?: string }>, resulted?: Set<string>, settled: Set<string> = new Set()): void {
+export function noteMessage(trail: Trail, message: Message, calls: Map<string, { name: string; failed?: boolean; command?: string }>): void {
   if (message.role === 'assistant') {
+    const turn = (trail.assistantTurn ?? 0) + 1
+    trail.assistantTurn = turn
     for (const block of contentBlocks(message) ?? []) {
       if (block.type !== 'tool-call' || typeof block.id !== 'string') continue
       const name = String(block.name ?? '')
       const args = parseArgs(block.arguments)
       const shownCommand = typeof args.command === 'string' ? safeCommand(args.command) : undefined
       const command = shownCommand === REDACTED ? nextRedactedKey(trail) : shownCommand
-      // A call id can be REUSED by a later invocation. Once the earlier one has its result (`settled`), the id belongs to the new one and
-      // takes the new tool name and command; before that it is the same invocation still waiting, so they are kept. Either way the entry
-      // exists.
-      if (settled.has(block.id) || !calls.has(block.id)) calls.set(block.id, { name, ...(command === undefined ? {} : { command }) })
+      const invocation = trail.invocations.length
+      // Every occurrence in one assistant turn is its own parallel invocation. When a later assistant turn reuses an unresolved id, the
+      // earlier one is an abandoned intent rather than a parallel occurrence; the retry owns the next result.
+      trail.invocations.push({ index: invocation, callId: block.id, name, ...(command === undefined ? {} : { command }), turn })
+      const open = trail.openInvocations.get(block.id) ?? new Set<number>()
+      for (const index of [...open]) if (trail.invocations[index]?.turn !== turn) open.delete(index)
+      open.add(invocation)
+      trail.openInvocations.set(block.id, open)
+      calls.set(block.id, { name, ...(command === undefined ? {} : { command }) })
       const pathValue = PATH_KEYS.map(key => args[key]).find((value): value is string => typeof value === 'string' && value.length > 0)
       if (pathValue) {
         const path = safeLine(pathValue)
@@ -135,46 +172,61 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
         trail.files.set(path, ops)
         // Each CALL is tracked with the op it named, not each path: a later call on the same path must not replace an earlier completed
         // one's pending state, and an aborted call's op is dropped when the path is rebuilt from its surviving calls.
-        trail.pending.push({ path, callId: block.id, op })
+        trail.pending.push({ path, callId: block.id, op, invocation })
       }
-      if (command !== undefined && command !== '' && !trail.commands.has(command)) trail.commands.set(command, false)
+      if (command !== undefined && command !== '') {
+        if (!trail.commands.has(command)) trail.commands.set(command, false)
+        trail.pendingCommands.push({ command, callId: block.id, invocation })
+      }
     }
   } else if (message.role === 'tool') {
     // Only the fact of a failure and the tool's registered name are recorded. The error's text is tool output: it is never copied.
     const callId = message.toolCallId ?? message.source?.callId
-    if (typeof callId === 'string' && resulted) resulted.add(callId)
-    const call = typeof callId === 'string' ? calls.get(callId) : undefined
-    // The invocation that owned this id has its result now, whatever the result says, so a later one may reuse the id without inheriting
-    // this verdict. This must happen for a successful result too, or the id would stay with the first invocation for ever.
-    if (typeof callId === 'string') settled.add(callId)
+    const invocationIndex = typeof callId === 'string' ? claimInvocation(trail, callId, message.source?.name) : undefined
+    const invocation = invocationIndex === undefined ? undefined : trail.invocations[invocationIndex]
+    if (invocationIndex !== undefined) {
+      for (const entry of trail.pending) if (entry.invocation === invocationIndex) entry.resulted = true
+      for (const entry of trail.pendingCommands) if (entry.invocation === invocationIndex) entry.resulted = true
+    }
     if (message.isError !== true) return
+    const call = typeof callId === 'string' ? calls.get(callId) : undefined
     if (call) call.failed = true
-    // The command this result belongs to: the one the invocation that owned the id named, so a reused id marks the right command.
-    if (call?.command !== undefined && trail.commands.has(call.command)) trail.commands.set(call.command, true)
-    const name = call?.name ?? message.source?.name ?? ''
+    // The command this result belongs to: the invocation occurrence paired with it, so one parallel duplicate cannot take another's verdict.
+    if (invocation?.command !== undefined && trail.commands.has(invocation.command)) trail.commands.set(invocation.command, true)
+    const name = invocation?.name ?? call?.name ?? message.source?.name ?? ''
     const tool = TOOL_NAME.test(name) ? name : 'tool'
     trail.failed.set(tool, (trail.failed.get(tool) ?? 0) + 1)
   }
 }
 
 /**
- * Keep only the files some call actually produced a result for, and rebuild each file's operations from those calls alone. Each call is judged
- * against its OWN result, so an aborted call cannot erase a path an earlier completed call really touched, and it cannot add its own operation
- * either — an aborted edit must not make a completed read look `(edited)`. (Command failures are attributed inside `noteMessage`, where the
- * invocation that owned a reused id is known.)
+ * Keep only the files and commands some call actually produced a result for, and rebuild each file's operations from those calls alone. Each
+ * call is judged against its OWN result, so an aborted call cannot erase evidence an earlier completed call really left, and it cannot add its
+ * own operation either — an aborted edit must not make a completed read look `(edited)`. (Command failures are attributed inside
+ * `noteMessage`, where the invocation that owned a reused id is known.)
  */
-export function markFailures(trail: Trail, resulted: Set<string>): void {
-  const survivors = trail.pending.filter(call => resulted.has(call.callId))
+export function markFailures(trail: Trail): void {
+  const survivors = trail.pending.filter(call => call.resulted === true)
   const named = new Set(trail.pending.map(call => call.path))
-  const kept = new Set(survivors.map(call => call.path))
-  // A path carried forward from an earlier note has no pending entry of its own, so it is never dropped here; only paths named by a call in
-  // THIS span are judged.
-  for (const path of [...trail.files.keys()]) if (named.has(path) && !kept.has(path)) trail.files.delete(path)
-  // The ops a file keeps are the ones its surviving calls named; anything only an aborted call contributed is dropped.
-  for (const path of kept) {
+  // Paths named by a call in THIS span are judged by that span's surviving invocations, but facts carried forward from an earlier note
+  // remain facts: an aborted repeat cannot erase them, and a completed different operation merges with them.
+  for (const path of [...trail.files.keys()]) {
+    if (!named.has(path)) continue
     const ops = new Set<'read' | 'edited'>()
     for (const call of survivors) if (call.path === path) ops.add(call.op)
-    if (ops.size > 0) trail.files.set(path, ops)
+    if (ops.size > 0) {
+      trail.files.set(path, ops)
+    } else {
+      trail.files.delete(path)
+    }
+  }
+  const survivingCommands = trail.pendingCommands.filter(call => call.resulted === true)
+  const namedCommands = new Set(trail.pendingCommands.map(call => call.command))
+  const keptCommands = new Set(survivingCommands.map(call => call.command))
+  // An unresolved command is only an intent, exactly like an unresolved file call. A command already carried as a fact is not erased by a
+  // later aborted repeat of the same words.
+  for (const command of [...trail.commands.keys()]) {
+    if (namedCommands.has(command) && !keptCommands.has(command)) trail.commands.delete(command)
   }
 }
 
@@ -230,14 +282,22 @@ export function parseTrail(text: string, into: Trail): void {
         const path = safeLine(match?.[1] ?? '', LINE_CHARS, carried)
         if (!path) continue
         const ops = into.files.get(path) ?? new Set<'read' | 'edited'>()
-        for (const op of (match?.[2] ?? 'read').split(',').map(part => part.trim())) if (op === 'read' || op === 'edited') ops.add(op)
+        const parsedOps = new Set<'read' | 'edited'>()
+        for (const op of (match?.[2] ?? 'read').split(',').map(part => part.trim())) {
+          if (op === 'read' || op === 'edited') {
+            ops.add(op)
+            parsedOps.add(op)
+          }
+        }
         into.files.set(path, ops)
+        for (const op of parsedOps) into.pending.push({ path, callId: '', op, resulted: true, carried: true })
       } else if (section === 'commands') {
         const parsed = parseCommand(body, carried, versioned)
         if (parsed?.command) {
           const screened = credentialInCommand(parsed.command) ? REDACTED : parsed.command
           const command = screened === REDACTED ? nextRedactedKey(into) : screened
           into.commands.set(command, (into.commands.get(command) ?? false) || parsed.failed)
+          into.pendingCommands.push({ command, callId: '', resulted: true, carried: true })
         }
       } else {
         const match = /^([A-Za-z0-9_.:-]{1,60}) \((\d{1,5}) failed\)$/.exec(body)
@@ -319,8 +379,6 @@ export function scanForTrail(session: SessionLike, state: TrailState): string | 
       if (state.owed) parseTrail(state.owed, trail)
       const messages: Message[] = []
       const calls = new Map<string, { name: string; failed?: boolean }>()
-      const resulted = new Set<string>()
-      const settled = new Set<string>()
       for (const shadowed of summary?.shadowedSeqs ?? []) {
         const shadowEvent = session.eventAt(shadowed)
         if (!shadowEvent) continue
@@ -329,10 +387,10 @@ export function scanForTrail(session: SessionLike, state: TrailState): string | 
         if (isTrailNote(message)) parseTrail(textOnly(message)!, trail)
         else {
           messages.push(message)
-          noteMessage(trail, message, calls, resulted, settled)
+          noteMessage(trail, message, calls)
         }
       }
-      markFailures(trail, resulted)
+      markFailures(trail)
       if (!isEmpty(trail)) state.owed = renderTrail(trail)
     }
   }
