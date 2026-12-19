@@ -353,6 +353,39 @@ test('a reused call id gives its failure to the invocation that produced it', ()
   assert.doesNotMatch(note, /failed: npm run lint/, 'the earlier command does not inherit the later failure')
 })
 
+test('parallel invocations reusing one id keep their own command verdicts', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  const call = (command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name: 'bash', arguments: JSON.stringify({ command }) }] })
+  const result = (isError: boolean) => ({ role: 'tool', toolCallId: 'dup', isError, source: { kind: 'tool', name: 'bash' }, content: [{ type: 'text', text: 'x' }] })
+  // Two valid parallel invocations carry the same id; their results come back in invocation order. The first failure must not be
+  // transferred to the second invocation merely because both rows say `dup`.
+  noteMessage(trail, call('npm run lint'), calls)
+  noteMessage(trail, call('npm test'), calls)
+  noteMessage(trail, result(true), calls)
+  noteMessage(trail, result(false), calls)
+  markFailures(trail)
+  const note = renderTrail(trail)
+  assert.match(note, /failed: npm run lint/, 'the first invocation keeps its own failure')
+  assert.match(note, /ok: npm test(?:$|\n)/m, 'the second invocation keeps its own success')
+  assert.doesNotMatch(note, /failed: npm test/, 'the later command does not take the earlier failure')
+})
+
+test('parallel invocations reusing one id keep their own file evidence', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  const call = (name: string, path: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name, arguments: JSON.stringify({ path }) }] })
+  const result = (name: string) => ({ role: 'tool', toolCallId: 'dup', source: { kind: 'tool', name }, content: [{ type: 'text', text: 'ok' }] })
+  noteMessage(trail, call('read_file', 'src/first.ts'), calls)
+  noteMessage(trail, call('edit_file', 'src/second.ts'), calls)
+  noteMessage(trail, result('read_file'), calls)
+  noteMessage(trail, result('edit_file'), calls)
+  markFailures(trail)
+  const note = renderTrail(trail)
+  assert.match(note, /src\/first\.ts \(read\)/, 'the first completed invocation survives')
+  assert.match(note, /src\/second\.ts \(edited\)/, 'the second completed invocation survives')
+})
+
 test('a reused call id after an aborted command call attributes failure to the later invocation', () => {
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()

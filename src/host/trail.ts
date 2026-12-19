@@ -51,14 +51,16 @@ export interface Trail {
   commands: Map<string, boolean>
   /** How many tool calls failed, by tool name. Never any text of an error. */
   failed: Map<string, number>
-  /** Path to the tool-call id that named it, so a call that never produced a result can be dropped (an intent, not an act). One entry per
-   *  call, not per path: a later call on the same path must not replace an earlier completed one's state. `resulted` is set only by the
-   *  result event for that invocation, not merely by another invocation reusing its id. `superseded` is set when the id appears again
-   *  first, which may mean an aborted invocation was abandoned and the id was reused. `carried` entries are facts read from an earlier
-   *  note, so they are already settled and are never superseded by a repeated id. */
-  pending: Array<{ path: string; callId: string; op: 'read' | 'edited'; resulted?: boolean; superseded?: boolean; carried?: boolean }>
+  /** Tool invocations in transcript order. Ids are not unique enough to pair results: some providers reuse one id inside a parallel batch. */
+  invocations: Array<{ index: number; callId: string; name: string; command?: string; resulted?: boolean }>
+  /** Open invocation indexes by id, in invocation order; internal pairing state only. */
+  openInvocations: Map<string, Set<number>>
+  /** Path to the invocation that named it, so a call that never produced a result can be dropped (an intent, not an act). One entry per
+   *  call, not per path: a later call on the same path must not replace an earlier completed one's state. `carried` entries are facts read
+   *  from an earlier note, so they are already settled. */
+  pending: Array<{ path: string; callId: string; op: 'read' | 'edited'; invocation?: number; resulted?: boolean; carried?: boolean }>
   /** Command entries tracked by invocation for the same intent-versus-act rule as files. */
-  pendingCommands: Array<{ command: string; callId: string; resulted?: boolean; superseded?: boolean; carried?: boolean }>
+  pendingCommands: Array<{ command: string; callId: string; invocation?: number; resulted?: boolean; carried?: boolean }>
   /** Internal count giving each redacted command its own map key; never rendered. */
   redacted?: number
 }
@@ -68,7 +70,7 @@ function nextRedactedKey(trail: Trail): string {
   return `${REDACTED}\u0000${trail.redacted}`
 }
 
-export const emptyTrail = (): Trail => ({ files: new Map(), commands: new Map(), failed: new Map(), pending: [], pendingCommands: [], redacted: 0 })
+export const emptyTrail = (): Trail => ({ files: new Map(), commands: new Map(), failed: new Map(), invocations: [], openInvocations: new Map(), pending: [], pendingCommands: [], redacted: 0 })
 
 /** One short plain line: no control characters, hidden ones shown as `⟦U+XXXX⟧`, no markup that could pass as structure, no tags, bounded length. */
 export function safeLine(text: string, max = LINE_CHARS, carried = false): string {
@@ -106,6 +108,27 @@ function parseArgs(raw: unknown): Record<string, unknown> {
   return {}
 }
 
+/** Pair one result with the oldest invocation still waiting for one. When error rows can be written before valid parallel results,
+ * a matching result tool name is the better evidence; identical duplicate names fall back to transcript order. */
+function claimInvocation(trail: Trail, callId: string, toolName: unknown): number | undefined {
+  const open = trail.openInvocations.get(callId)
+  if (open === undefined || open.size === 0) return undefined
+  let chosen = open.values().next().value as number
+  if (typeof toolName === 'string') {
+    for (const index of open) {
+      if (trail.invocations[index]?.name === toolName) {
+        chosen = index
+        break
+      }
+    }
+  }
+  const invocation = trail.invocations[chosen]
+  if (invocation === undefined) return undefined
+  open.delete(chosen)
+  invocation.resulted = true
+  return chosen
+}
+
 /**
  * Fold the facts of one message into a trail. A file or command is recorded only when its tool call actually produced a result: a call in
  * an aborted step that never ran is an intent, not an act.
@@ -118,13 +141,13 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
       const args = parseArgs(block.arguments)
       const shownCommand = typeof args.command === 'string' ? safeCommand(args.command) : undefined
       const command = shownCommand === REDACTED ? nextRedactedKey(trail) : shownCommand
-      // A repeated id may be a new invocation after the first was aborted. Earlier unresolved entries are never settled now; if this is
-      // the same invocation repeated, its own entry below carries the same file fact instead.
-      for (const entry of trail.pending) if (!entry.carried && entry.callId === block.id) entry.superseded = true
-      for (const entry of trail.pendingCommands) if (!entry.carried && entry.callId === block.id) entry.superseded = true
-      // A call id can be REUSED by a later invocation. As with the file entries above, an unresolved repeat may be a new invocation
-      // after the first was aborted, so the latest occurrence owns the next result either way; when it is only the host repeating one
-      // pending invocation, the name and command are the same fact again.
+      const invocation = trail.invocations.length
+      // Every assistant occurrence is its own invocation, even when the provider reuses the id. A repeated exact row carries the same fact,
+      // so the completed occurrence still validates it; different occurrences can no longer steal each other's result.
+      trail.invocations.push({ index: invocation, callId: block.id, name, ...(command === undefined ? {} : { command }) })
+      const open = trail.openInvocations.get(block.id) ?? new Set<number>()
+      open.add(invocation)
+      trail.openInvocations.set(block.id, open)
       calls.set(block.id, { name, ...(command === undefined ? {} : { command }) })
       const pathValue = PATH_KEYS.map(key => args[key]).find((value): value is string => typeof value === 'string' && value.length > 0)
       if (pathValue) {
@@ -135,29 +158,28 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
         trail.files.set(path, ops)
         // Each CALL is tracked with the op it named, not each path: a later call on the same path must not replace an earlier completed
         // one's pending state, and an aborted call's op is dropped when the path is rebuilt from its surviving calls.
-        trail.pending.push({ path, callId: block.id, op })
+        trail.pending.push({ path, callId: block.id, op, invocation })
       }
       if (command !== undefined && command !== '') {
         if (!trail.commands.has(command)) trail.commands.set(command, false)
-        trail.pendingCommands.push({ command, callId: block.id })
+        trail.pendingCommands.push({ command, callId: block.id, invocation })
       }
     }
   } else if (message.role === 'tool') {
     // Only the fact of a failure and the tool's registered name are recorded. The error's text is tool output: it is never copied.
     const callId = message.toolCallId ?? message.source?.callId
-    const call = typeof callId === 'string' ? calls.get(callId) : undefined
-    // The invocation that owned this id has its result now, whatever the result says, so a later one may reuse the id without inheriting
-    // this verdict. This must happen for a successful result too, or the id would stay with the first invocation for ever. Entries
-    // superseded by an unresolved repeat of the id stay unresolved: the result cannot be shown to belong to their invocation.
-    if (typeof callId === 'string') {
-      for (const entry of trail.pending) if (entry.callId === callId && entry.resulted !== true && entry.superseded !== true) entry.resulted = true
-      for (const entry of trail.pendingCommands) if (entry.callId === callId && entry.resulted !== true && entry.superseded !== true) entry.resulted = true
+    const invocationIndex = typeof callId === 'string' ? claimInvocation(trail, callId, message.source?.name) : undefined
+    const invocation = invocationIndex === undefined ? undefined : trail.invocations[invocationIndex]
+    if (invocationIndex !== undefined) {
+      for (const entry of trail.pending) if (entry.invocation === invocationIndex) entry.resulted = true
+      for (const entry of trail.pendingCommands) if (entry.invocation === invocationIndex) entry.resulted = true
     }
     if (message.isError !== true) return
+    const call = typeof callId === 'string' ? calls.get(callId) : undefined
     if (call) call.failed = true
-    // The command this result belongs to: the one the invocation that owned the id named, so a reused id marks the right command.
-    if (call?.command !== undefined && trail.commands.has(call.command)) trail.commands.set(call.command, true)
-    const name = call?.name ?? message.source?.name ?? ''
+    // The command this result belongs to: the invocation occurrence paired with it, so one parallel duplicate cannot take another's verdict.
+    if (invocation?.command !== undefined && trail.commands.has(invocation.command)) trail.commands.set(invocation.command, true)
+    const name = invocation?.name ?? call?.name ?? message.source?.name ?? ''
     const tool = TOOL_NAME.test(name) ? name : 'tool'
     trail.failed.set(tool, (trail.failed.get(tool) ?? 0) + 1)
   }
