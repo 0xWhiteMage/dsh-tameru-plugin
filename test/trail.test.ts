@@ -53,6 +53,25 @@ test('commands carrying explicit password flags are redacted before they are bou
 })
 
 
+test('capped trail sections count their omissions and carry them forward', () => {
+  const trail = emptyTrail()
+  for (let i = 1; i <= 21; i++) trail.files.set(`src/file${i}.ts`, new Set(['read']))
+  for (let i = 1; i <= 13; i++) trail.commands.set(`echo ${i}`, false)
+  for (let i = 1; i <= 9; i++) trail.failed.set(`tool${i}`, 1)
+
+  const text = renderTrail(trail)
+  assert.match(text, /Files:\n(?:- .+\n){20}\(\+1 more\)/)
+  assert.match(text, /Commands:\n(?:- .+\n){12}\(\+1 more\)/)
+  assert.match(text, /Failed tool calls:\n(?:- .+\n){8}\(\+1 more\)/)
+  assert.ok(!text.includes('\n- src/file1.ts '), 'the omitted file is not shown')
+  assert.ok(!text.includes('\n- ok: echo 1\n'), 'the omitted command is not shown')
+  assert.ok(!text.includes('\n- tool1 '), 'the omitted failed tool is not shown')
+
+  const carried = emptyTrail()
+  parseTrail(text, carried)
+  assert.equal(renderTrail(carried), text)
+})
+
 test('commands ending in the failure marker round-trip without inventing a failure', () => {
   for (const [command, failed] of [['echo done (failed)', false], ['echo done (failed)', true], ['echo "x" (failed)', false], ['npm test', false], ['npm test', true]] as const) {
     const trail = emptyTrail()
