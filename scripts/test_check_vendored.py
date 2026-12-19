@@ -5,7 +5,9 @@ Run: ``python -m unittest scripts/test_check_vendored.py``
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -13,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_vendored as cv  # noqa: E402
@@ -291,6 +294,22 @@ class EngineParityTest(unittest.TestCase):
         owned["schemas/café.json"] = '{"unicode": true}\n'
         vendor2 = _vendor_dir(commit, owned)
         self.assertEqual(cv.verify_against_engine(repo, vendor2), [])
+
+    def test_engine_mode_success_names_the_verified_commit(self) -> None:
+        # The CLI contract the TS parity test asserts on: a clean
+        # ``--engine`` run reports ``matches engine commit <sha>``, the
+        # VENDORED_FROM identity it actually verified — not the checkout
+        # path, which says nothing about what was compared.
+        repo, commit = _engine_tree(FLAT_ENGINE)
+        vendor = _vendor_dir(commit, _engine_owned(FLAT_ENGINE))
+        out = io.StringIO()
+        with patch.object(
+            sys, "argv",
+            ["check_vendored.py", "--engine", str(repo),
+             "--vendor-dir", str(vendor)],
+        ), contextlib.redirect_stdout(out):
+            self.assertEqual(cv.main(), 0)
+        self.assertIn(f"matches engine commit {commit}", out.getvalue())
 
 
 class ManifestParityTest(unittest.TestCase):
