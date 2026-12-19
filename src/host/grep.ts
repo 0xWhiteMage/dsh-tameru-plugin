@@ -17,14 +17,18 @@ const VARIABLE_BRACE_WIDTH = 10
 // Even a narrow `{n,m}` atom is a variable-length slot. The cap is conservative because enough adjacent slots can turn one
 // uninterruptible `test` into seconds of backtracking on a 600-character line.
 const VARIABLE_BRACE_LIMIT = 6
+// Independent alternation groups multiply the ways one scan line can be partitioned; beyond this product one
+// uninterruptible `test` can outlast the search deadline even without a repeated group.
+const ALTERNATION_CHOICE_LIMIT = 1024
 
 /**
  * True for a regular expression the search will not run: one that can backtrack catastrophically (a back-reference, a look-around,
  * a repeated group that holds a repeat or an alternation), that has more than two unbounded repeats, that has more than three
- * optional parts (`a?a?a?a?b` partitions a run of `a`s polynomially in the line's length, and the deadline cannot interrupt one
- * `test`), or that adds another variable-width slot between two unbounded repeats (`a*a{0,10}a*b` measured seconds on one full
- * scan line). The pattern comes from the model and the search runs inside the Harness, so the check is conservative; a refused
- * pattern can be written as a literal.
+ * optional parts (`a?a?a?a?b` partitions a run of `a`s polynomially in the line's length), that multiplies enough independent
+ * alternation groups together (`(x|)(x|)…` partitions one line exponentially), or that adds another variable-width slot between
+ * two unbounded repeats (`a*a{0,10}a*b` measured seconds on one full scan line). The deadline cannot interrupt one `test`. The
+ * pattern comes from the model and the search runs inside the Harness, so the check is conservative; a refused pattern can be
+ * written as a literal.
  */
 /** True when `pattern[at]` is escaped — an odd run of backslashes in front of it. */
 function escaped(pattern: string, at: number): boolean {
@@ -48,11 +52,12 @@ function repeatsByBrace(pattern: string, i: number): boolean {
 
 export function riskyPattern(pattern: string): boolean {
   if (/\\[1-9k]/.test(pattern) || /\(\?<?[=!]/.test(pattern)) return true
-  const stack: Array<{ repeated: boolean; alternation: boolean }> = []
-  let cur = { repeated: false, alternation: false }
+  const stack: Array<{ repeated: boolean; alternation: boolean; branches: number }> = []
+  let cur = { repeated: false, alternation: false, branches: 1 }
   let unbounded = 0
   let optionals = 0
   let variableBraces = 0
+  let alternationChoices = 1
   let inClass = false
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]!
@@ -67,17 +72,22 @@ export function riskyPattern(pattern: string): boolean {
     if (ch === '[') inClass = true
     else if (ch === '(') {
       stack.push(cur)
-      cur = { repeated: false, alternation: false }
+      cur = { repeated: false, alternation: false, branches: 1 }
     } else if (ch === ')') {
       const inner = cur
-      cur = stack.pop() ?? { repeated: false, alternation: false }
+      cur = stack.pop() ?? { repeated: false, alternation: false, branches: 1 }
       const next = pattern[i + 1]
       const repeats = next === '+' || next === '*' || (next === '{' && repeatsByBrace(pattern, i + 1))
       if (repeats && (inner.repeated || inner.alternation)) return true
       if (repeats || inner.repeated) cur.repeated = true
-      if (inner.alternation) cur.alternation = true
-    } else if (ch === '|') cur.alternation = true
-    else if (ch === '+' || ch === '*') {
+      if (inner.alternation) {
+        cur.alternation = true
+        alternationChoices *= inner.branches
+      }
+    } else if (ch === '|') {
+      cur.alternation = true
+      cur.branches++
+    } else if (ch === '+' || ch === '*') {
       cur.repeated = true
       unbounded++
     } else if (ch === '?') {
@@ -112,7 +122,7 @@ export function riskyPattern(pattern: string): boolean {
   // Two open slots already split one matching run; a third variable-width slot between or beside them multiplies the split count
   // inside a single `test`, while one open slot beside narrow ranges stays measurably cheap enough for the line budget.
   const mixedOpenRun = unbounded >= 2 && optionals + variableBraces > 0
-  return unbounded > 2 || optionals > 3 || variableBraces > VARIABLE_BRACE_LIMIT || mixedOpenRun
+  return unbounded > 2 || optionals > 3 || variableBraces > VARIABLE_BRACE_LIMIT || mixedOpenRun || alternationChoices > ALTERNATION_CHOICE_LIMIT
 }
 
 export type GrepResult = { ok: true; text: string; matches: number; shown: number } | { ok: false; reason: string }
