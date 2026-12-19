@@ -370,6 +370,25 @@ test('parallel invocations reusing one id keep their own command verdicts', () =
   assert.doesNotMatch(note, /failed: npm test/, 'the later command does not take the earlier failure')
 })
 
+test('an invalid parallel error row does not take a valid invocation result', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  const parallel = { role: 'assistant', content: [
+    { type: 'tool-call', id: 'dup', name: 'bash', arguments: JSON.stringify({ command: 'npm test' }) },
+    { type: 'tool-call', id: 'dup', name: 'badtool', arguments: '{}' },
+  ] }
+  const invalid = { role: 'tool', toolCallId: 'dup', isError: true, source: { kind: 'tool', name: 'badtool' }, content: [{ type: 'text', text: 'unknown tool' }] }
+  const valid = { role: 'tool', toolCallId: 'dup', source: { kind: 'tool', name: 'bash' }, content: [{ type: 'text', text: 'ok' }] }
+  noteMessage(trail, parallel, calls)
+  noteMessage(trail, invalid, calls)
+  noteMessage(trail, valid, calls)
+  markFailures(trail)
+  const note = renderTrail(trail)
+  assert.match(note, /ok: npm test(?:$|\n)/m, 'the valid invocation keeps its own success')
+  assert.doesNotMatch(note, /failed: npm test/, 'the invalid error row does not become the valid command result')
+  assert.match(note, /badtool \(1 failed\)/, 'the invalid invocation keeps its own failure')
+})
+
 test('parallel invocations reusing one id keep their own file evidence', () => {
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()
