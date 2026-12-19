@@ -356,12 +356,11 @@ test('a reused call id gives its failure to the invocation that produced it', ()
 test('parallel invocations reusing one id keep their own command verdicts', () => {
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()
-  const call = (command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name: 'bash', arguments: JSON.stringify({ command }) }] })
+  const parallel = (...commands: Array<string>) => ({ role: 'assistant', content: commands.map(command => ({ type: 'tool-call', id: 'dup', name: 'bash', arguments: JSON.stringify({ command }) })) })
   const result = (isError: boolean) => ({ role: 'tool', toolCallId: 'dup', isError, source: { kind: 'tool', name: 'bash' }, content: [{ type: 'text', text: 'x' }] })
-  // Two valid parallel invocations carry the same id; their results come back in invocation order. The first failure must not be
-  // transferred to the second invocation merely because both rows say `dup`.
-  noteMessage(trail, call('npm run lint'), calls)
-  noteMessage(trail, call('npm test'), calls)
+  // Two valid parallel invocations in one assistant turn carry the same id; their results come back in invocation order. The first failure
+  // must not be transferred to the second invocation merely because both rows say `dup`.
+  noteMessage(trail, parallel('npm run lint', 'npm test'), calls)
   noteMessage(trail, result(true), calls)
   noteMessage(trail, result(false), calls)
   markFailures(trail)
@@ -374,10 +373,10 @@ test('parallel invocations reusing one id keep their own command verdicts', () =
 test('parallel invocations reusing one id keep their own file evidence', () => {
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()
-  const call = (name: string, path: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name, arguments: JSON.stringify({ path }) }] })
+  const block = (name: string, path: string) => ({ type: 'tool-call', id: 'dup', name, arguments: JSON.stringify({ path }) })
+  const parallel = { role: 'assistant', content: [block('read_file', 'src/first.ts'), block('edit_file', 'src/second.ts')] }
   const result = (name: string) => ({ role: 'tool', toolCallId: 'dup', source: { kind: 'tool', name }, content: [{ type: 'text', text: 'ok' }] })
-  noteMessage(trail, call('read_file', 'src/first.ts'), calls)
-  noteMessage(trail, call('edit_file', 'src/second.ts'), calls)
+  noteMessage(trail, parallel, calls)
   noteMessage(trail, result('read_file'), calls)
   noteMessage(trail, result('edit_file'), calls)
   markFailures(trail)
@@ -400,6 +399,21 @@ test('a reused call id after an aborted command call attributes failure to the l
   assert.doesNotMatch(note, /failed: npm run lint/, 'the aborted invocation does not inherit it')
   assert.match(note, /pwsh \(1 failed\)/, 'the completing tool owns the failed count')
   assert.ok(!note.includes('bash (1 failed)'), 'the aborted tool does not own the failed count')
+})
+
+test('a later turn reusing one id owns the retry result even when the tool repeats', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  const call = (command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name: 'bash', arguments: JSON.stringify({ command }) }] })
+  const result = { role: 'tool', toolCallId: 'dup', isError: true, source: { kind: 'tool', name: 'bash' }, content: [{ type: 'text', text: 'x' }] }
+  // Unlike two calls inside one parallel assistant turn, an unresolved id repeated by a later turn is an abandoned intent plus a retry.
+  noteMessage(trail, call('npm run lint'), calls)
+  noteMessage(trail, call('npm test'), calls)
+  noteMessage(trail, result, calls)
+  markFailures(trail)
+  const note = renderTrail(trail)
+  assert.match(note, /failed: npm test/, 'the retry owns its own failure')
+  assert.doesNotMatch(note, /failed: npm run lint/, 'the abandoned intent does not take the retry result')
 })
 
 test('a reused call id after an aborted file call attributes the result to the later invocation', () => {

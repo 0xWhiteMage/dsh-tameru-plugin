@@ -52,7 +52,9 @@ export interface Trail {
   /** How many tool calls failed, by tool name. Never any text of an error. */
   failed: Map<string, number>
   /** Tool invocations in transcript order. Ids are not unique enough to pair results: some providers reuse one id inside a parallel batch. */
-  invocations: Array<{ index: number; callId: string; name: string; command?: string; resulted?: boolean }>
+  invocations: Array<{ index: number; callId: string; name: string; command?: string; turn: number; resulted?: boolean }>
+  /** Internal assistant-turn counter used to distinguish one parallel batch from a later retry. */
+  assistantTurn?: number
   /** Open invocation indexes by id, in invocation order; internal pairing state only. */
   openInvocations: Map<string, Set<number>>
   /** Path to the invocation that named it, so a call that never produced a result can be dropped (an intent, not an act). One entry per
@@ -135,6 +137,8 @@ function claimInvocation(trail: Trail, callId: string, toolName: unknown): numbe
  */
 export function noteMessage(trail: Trail, message: Message, calls: Map<string, { name: string; failed?: boolean; command?: string }>): void {
   if (message.role === 'assistant') {
+    const turn = (trail.assistantTurn ?? 0) + 1
+    trail.assistantTurn = turn
     for (const block of contentBlocks(message) ?? []) {
       if (block.type !== 'tool-call' || typeof block.id !== 'string') continue
       const name = String(block.name ?? '')
@@ -142,10 +146,11 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
       const shownCommand = typeof args.command === 'string' ? safeCommand(args.command) : undefined
       const command = shownCommand === REDACTED ? nextRedactedKey(trail) : shownCommand
       const invocation = trail.invocations.length
-      // Every assistant occurrence is its own invocation, even when the provider reuses the id. A repeated exact row carries the same fact,
-      // so the completed occurrence still validates it; different occurrences can no longer steal each other's result.
-      trail.invocations.push({ index: invocation, callId: block.id, name, ...(command === undefined ? {} : { command }) })
+      // Every occurrence in one assistant turn is its own parallel invocation. When a later assistant turn reuses an unresolved id, the
+      // earlier one is an abandoned intent rather than a parallel occurrence; the retry owns the next result.
+      trail.invocations.push({ index: invocation, callId: block.id, name, ...(command === undefined ? {} : { command }), turn })
       const open = trail.openInvocations.get(block.id) ?? new Set<number>()
+      for (const index of [...open]) if (trail.invocations[index]?.turn !== turn) open.delete(index)
       open.add(invocation)
       trail.openInvocations.set(block.id, open)
       calls.set(block.id, { name, ...(command === undefined ? {} : { command }) })
