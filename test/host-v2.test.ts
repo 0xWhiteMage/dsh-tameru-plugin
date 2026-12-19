@@ -328,6 +328,14 @@ test('parallel calls reusing one id query their own invocation', () => {
   assert.deepEqual(queryPartsFor(separate, 4, 'dup').call, { name: 'read_file', arguments: { path: 'orders/service.py' } })
 })
 
+test('a later assistant turn reusing an unanswered id owns the retry query', () => {
+  const abandoned = { seq: 0, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name: 'terminal', arguments: { command: 'cat missing' } }] } }
+  const retry = { seq: 0, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name: 'terminal', arguments: { command: 'cat found' } }] } }
+  const result = { seq: 0, message: { role: 'tool', toolCallId: 'dup', source: { kind: 'tool', name: 'terminal' }, content: [{ type: 'text', text: 'found' }] } }
+  const messages = [user('fix it'), abandoned, retry, result]
+  assert.deepEqual(queryPartsFor(messages, 3, 'dup').call, { name: 'terminal', arguments: { command: 'cat found' } })
+})
+
 test('a reused id pairs by result tool when an invalid error row is written first', () => {
   const parallel = {
     seq: 0,

@@ -126,12 +126,16 @@ export function touchedByTameru(text: string): boolean {
 
 /** The invocation of `callId` paired with the result at `resultIndex`, consuming earlier results in transcript order. */
 function pairedToolCall(messages: Array<{ seq: number; message: Message }>, resultIndex: number, callId: string): ContentBlock | undefined {
-  const open: ContentBlock[] = []
+  const open: Array<{ block: ContentBlock; turn: number }> = []
   for (let i = 0; i <= resultIndex && i < messages.length; i++) {
     const message = messages[i]?.message
     if (message?.role === 'assistant') {
       for (const block of contentBlocks(message) ?? []) {
-        if (block.type === 'tool-call' && block.id === callId) open.push(block)
+        if (block.type !== 'tool-call' || block.id !== callId) continue
+        // Calls in one assistant turn can be parallel occurrences. An unresolved id repeated by a later assistant turn is instead an
+        // abandoned intent plus a retry, so the retry owns the next result.
+        for (let at = open.length - 1; at >= 0; at--) if (open[at]!.turn !== i) open.splice(at, 1)
+        open.push({ block, turn: i })
       }
     } else if (message?.role === 'tool') {
       const id = message.toolCallId ?? message.source?.callId
@@ -139,10 +143,10 @@ function pairedToolCall(messages: Array<{ seq: number; message: Message }>, resu
       // Parallel invocations can reuse one id. Their results consume invocations in transcript order; when an invalid call's error
       // row is written before a valid one finishes, the result's own tool name is the better evidence.
       const resultTool = message.source?.name
-      let at = typeof resultTool === 'string' ? open.findIndex(block => String(block.name ?? '') === resultTool) : -1
+      let at = typeof resultTool === 'string' ? open.findIndex(entry => String(entry.block.name ?? '') === resultTool) : -1
       if (at < 0) at = 0
-      const block = open[at]!
-      if (i === resultIndex) return block
+      const entry = open[at]!
+      if (i === resultIndex) return entry.block
       open.splice(at, 1)
     }
   }

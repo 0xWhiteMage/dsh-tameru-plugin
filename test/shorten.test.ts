@@ -250,6 +250,16 @@ test('the legacy query pairs a reused call id with the result invocation', () =>
   assert.doesNotMatch(buildQuery(messages, 2, 'dup'), /tail app\.log/)
 })
 
+test('the legacy query gives an unanswered repeated id to its later retry', () => {
+  const messages: any[] = [
+    { seq: 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name: 'terminal', arguments: '{"command":"cat missing"}' }] } },
+    { seq: 2, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'dup', name: 'terminal', arguments: '{"command":"cat found"}' }] } },
+    { seq: 3, message: { role: 'tool', content: [{ type: 'text', text: 'found' }], toolCallId: 'dup', source: { kind: 'tool', name: 'terminal' } } },
+  ]
+  assert.match(buildQuery(messages, 2, 'dup'), /cat found/)
+  assert.doesNotMatch(buildQuery(messages, 2, 'dup'), /cat missing/)
+})
+
 test('an extract the engine is not confident in is never applied', { skip }, async () => {
   const { w } = await longSession()
   const unsure = {
