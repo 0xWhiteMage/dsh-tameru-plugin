@@ -304,6 +304,47 @@ test('a malformed assistant row does not hide the valid turn after a result', ()
   assert.deepEqual(parts.after?.calls, [{ name: 'read', arguments: { path: 'x' } }])
 })
 
+test('parallel calls reusing one id query their own invocation', () => {
+  const parallel = {
+    seq: 0,
+    message: {
+      role: 'assistant',
+      content: [
+        { type: 'tool-call', id: 'dup', name: 'terminal', arguments: { command: 'tail app.log' } },
+        { type: 'tool-call', id: 'dup', name: 'read_file', arguments: { path: 'orders/service.py' } },
+      ],
+    },
+  }
+  const first = { seq: 0, message: { role: 'tool', toolCallId: 'dup', source: { kind: 'tool', name: 'terminal' }, content: [{ type: 'text', text: 'log' }] } }
+  const second = { seq: 0, message: { role: 'tool', toolCallId: 'dup', source: { kind: 'tool', name: 'read_file' }, content: [{ type: 'text', text: 'source' }] } }
+  const messages = [user('fix orders'), parallel, first, second]
+  assert.deepEqual(queryPartsFor(messages, 2, 'dup').call, { name: 'terminal', arguments: { command: 'tail app.log' } })
+  assert.deepEqual(queryPartsFor(messages, 3, 'dup').call, { name: 'read_file', arguments: { path: 'orders/service.py' } })
+
+  const separateTerminal = { seq: 0, message: { role: 'assistant', content: [parallel.message.content[0]!] } }
+  const separateRead = { seq: 0, message: { role: 'assistant', content: [parallel.message.content[1]!] } }
+  const separate = [user('fix orders'), separateTerminal, first, separateRead, second]
+  assert.deepEqual(queryPartsFor(separate, 2, 'dup').call, { name: 'terminal', arguments: { command: 'tail app.log' } })
+  assert.deepEqual(queryPartsFor(separate, 4, 'dup').call, { name: 'read_file', arguments: { path: 'orders/service.py' } })
+})
+
+test('a reused id pairs by result tool when an invalid error row is written first', () => {
+  const parallel = {
+    seq: 0,
+    message: {
+      role: 'assistant',
+      content: [
+        { type: 'tool-call', id: 'dup', name: 'terminal', arguments: { command: 'cat missing' } },
+        { type: 'tool-call', id: 'dup', name: 'badtool', arguments: {} },
+      ],
+    },
+  }
+  const invalid = { seq: 0, message: { role: 'tool', toolCallId: 'dup', isError: true, source: { kind: 'tool', name: 'badtool' }, content: [{ type: 'text', text: 'unknown tool' }] } }
+  const valid = { seq: 0, message: { role: 'tool', toolCallId: 'dup', source: { kind: 'tool', name: 'terminal' }, content: [{ type: 'text', text: 'missing' }] } }
+  const messages = [user('fix it'), parallel, invalid, valid]
+  assert.deepEqual(queryPartsFor(messages, 3, 'dup').call, { name: 'terminal', arguments: { command: 'cat missing' } })
+})
+
 test('the pieces are bounded: long strings, wide objects, deep objects and many calls', () => {
   let deep: unknown = 'leaf'
   for (let i = 0; i < 50; i++) deep = { a: deep }

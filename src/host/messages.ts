@@ -124,19 +124,37 @@ export function touchedByTameru(text: string): boolean {
   return text.startsWith(SHORTENED_PREFIX) || text.startsWith(RESTORED_PREFIX) || text.startsWith(KEPT_PREFIX)
 }
 
-/** The tool call (name and arguments) that produced a result, found among the assistant messages before it. */
-export function findToolCall(messages: Array<{ seq: number; message: Message }>, resultIndex: number, callId: string): { name: string; args: string } | undefined {
-  for (let i = resultIndex - 1; i >= 0; i--) {
-    const entry = messages[i]
-    if (!entry || entry.message.role !== 'assistant') continue
-    for (const block of contentBlocks(entry.message) ?? []) {
-      if (block.type === 'tool-call' && block.id === callId) {
-        const args = typeof block.arguments === 'string' ? block.arguments : JSON.stringify(block.arguments ?? '')
-        return { name: String(block.name ?? ''), args }
+/** The invocation of `callId` paired with the result at `resultIndex`, consuming earlier results in transcript order. */
+function pairedToolCall(messages: Array<{ seq: number; message: Message }>, resultIndex: number, callId: string): ContentBlock | undefined {
+  const open: ContentBlock[] = []
+  for (let i = 0; i <= resultIndex && i < messages.length; i++) {
+    const message = messages[i]?.message
+    if (message?.role === 'assistant') {
+      for (const block of contentBlocks(message) ?? []) {
+        if (block.type === 'tool-call' && block.id === callId) open.push(block)
       }
+    } else if (message?.role === 'tool') {
+      const id = message.toolCallId ?? message.source?.callId
+      if (id !== callId || open.length === 0) continue
+      // Parallel invocations can reuse one id. Their results consume invocations in transcript order; when an invalid call's error
+      // row is written before a valid one finishes, the result's own tool name is the better evidence.
+      const resultTool = message.source?.name
+      let at = typeof resultTool === 'string' ? open.findIndex(block => String(block.name ?? '') === resultTool) : -1
+      if (at < 0) at = 0
+      const block = open[at]!
+      if (i === resultIndex) return block
+      open.splice(at, 1)
     }
   }
   return undefined
+}
+
+/** The tool call (name and arguments) that produced a result, found among the assistant messages before it. */
+export function findToolCall(messages: Array<{ seq: number; message: Message }>, resultIndex: number, callId: string): { name: string; args: string } | undefined {
+  const block = pairedToolCall(messages, resultIndex, callId)
+  if (!block) return undefined
+  const args = typeof block.arguments === 'string' ? block.arguments : JSON.stringify(block.arguments ?? '')
+  return { name: String(block.name ?? ''), args }
 }
 
 function lastUserText(messages: Array<{ message: Message }>, before: number): string {
@@ -224,12 +242,8 @@ export function realUserText(message: Message): string | undefined {
  */
 export function queryPartsFor(messages: Array<{ seq: number; message: Message }>, resultIndex: number, callId: string): QueryParts {
   const parts: QueryParts = {}
-  for (let i = resultIndex - 1; i >= 0 && parts.call === undefined; i--) {
-    const message = messages[i]?.message
-    if (message?.role !== 'assistant') continue
-    const block = (contentBlocks(message) ?? []).find(b => b.type === 'tool-call' && b.id === callId)
-    if (block) parts.call = boundedCall(block)
-  }
+  const callBlock = pairedToolCall(messages, resultIndex, callId)
+  if (callBlock) parts.call = boundedCall(callBlock)
   for (let i = resultIndex + 1; i < messages.length; i++) {
     const message = messages[i]?.message
     if (message?.role !== 'assistant') continue
