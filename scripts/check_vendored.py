@@ -462,7 +462,10 @@ def main() -> int:
     vendor_dir = Path(args.vendor_dir)
     if args.engine:
         problems = verify_against_engine(Path(args.engine), vendor_dir)
-        label = f"engine {args.engine}"
+        commit = _vendored_from(vendor_dir)
+        label = (
+            f"engine commit {commit}" if commit else f"engine {args.engine}"
+        )
     else:
         problems = verify_against_manifest(Path(args.manifest), vendor_dir)
         label = f"manifest {args.manifest}"
