@@ -47,6 +47,12 @@ test('the credential screen covers the vendor, assignment and high-entropy shape
     'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7abc', // OpenSSH public key
     'secretKey=abcdefghijklmnop', // camelCase assignment (the old \b failed inside the word)
     'apiToken=abcdefghijklmnop',
+    'clientSecret=abcdefghijklmnop',
+    'refreshToken=abcdefghijklmnop',
+    'apiSecret=abcdefghijklmnop',
+    'privateToken=abcdefghijklmnop',
+    'sessionToken=abcdefghijklmnop',
+    'bearerToken=abcdefghijklmnop',
     'ACCESS_TOKEN=abcdefghijklmnop',
     'auth_token: abcdefghijklmnop',
     'AccountKey=abc123def456ghi789jkl012', // connection-string key
