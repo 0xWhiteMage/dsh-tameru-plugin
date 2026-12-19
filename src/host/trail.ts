@@ -19,31 +19,36 @@ const PASSWORD_SCAN_CHARS = 4000
 const REDACTED = '[redacted]'
 const SHORT_PASSWORD = /(?:^|[\s\"'])-p\s*\S/
 const ZIP_PASSWORD = /(?:^|[\s\"'])-P\s*\S/
+const URL_PASSWORD = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/i
+const GENERIC_CREDENTIAL_FLAG = /(?:^|\s)--[a-z0-9_-]*(?:password|passwd|token|secret|api[-_]?key)(?:=|\s+\S)/i
+const CREDENTIAL_ASSIGNMENT = /(?:^|\s)(?:export\s+)?[A-Za-z0-9_]*(?:password|passwd|passphrase|secret|token|api[_-]?key)[A-Za-z0-9_]*\s*=\s*\S+/i
+const AUTHORIZATION_HEADER = /\bauthorization\s*:\s*\S+/i
 
-/** True when a command line carries a password in an explicit tool flag. Detection is deliberately conservative: a rare look-alike is
- * redacted rather than a credential copied forward. Only a bounded prefix is scanned; the visible entry is capped much earlier, so a flag
+/** True when a command line carries a recognisable credential. Detection is deliberately conservative: a rare look-alike is redacted
+ * rather than a credential copied forward. Only a bounded prefix is scanned; the visible entry is capped much earlier, so a credential
  * beyond the scan window could not have been shown anyway. */
-function passwordFlagIn(line: string): boolean {
+function credentialShapeIn(line: string): boolean {
   const lower = line.toLowerCase()
   if (/\bsshpass(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
   if (/\b(?:7z|7zz|7za|7zr)(?:\.exe)?\b/.test(lower) && SHORT_PASSWORD.test(line)) return true
   if (/\b(?:mysql|mariadb)(?:\.exe)?\b/.test(lower) && (SHORT_PASSWORD.test(line) || /(?:^|\s)--password(?:=|\s+\S)/.test(line))) return true
   if (/\bzip(?:cloak)?(?:\.exe)?\b/.test(lower) && ZIP_PASSWORD.test(line)) return true
   if (/\bopenssl(?:\.exe)?\b/.test(lower) && /(?:^|\s)-pass(?:in|out)?\s+pass:\S/.test(line)) return true
-  if (/\b(?:docker|podman)(?:\.exe)?\b[^\n;|&]{0,80}\blogin\b/.test(lower) && (SHORT_PASSWORD.test(line) || /(?:^|\s)--password(?:=|\s+\S)/.test(line))) return true
-  return false
+  if (/\bcurl(?:\.exe)?\b/.test(lower) && /(?:^|\s)(?:-u\s*\S|--user(?:=|\s+\S))/.test(line)) return true
+  if (/\b(?:docker|podman)(?:\.exe)?\b[^\n;|&]*\blogin\b/.test(lower) && (SHORT_PASSWORD.test(line) || /(?:^|\s)--password(?:=|\s+\S)/.test(line))) return true
+  return GENERIC_CREDENTIAL_FLAG.test(line) || CREDENTIAL_ASSIGNMENT.test(line) || AUTHORIZATION_HEADER.test(line) || URL_PASSWORD.test(line)
 }
 
-function explicitPasswordFlag(text: string): boolean {
+function credentialInCommand(text: string): boolean {
   const line = withoutHidden(text).replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, ' ').replace(/\s+/g, ' ').replace(/["']/g, '').slice(0, PASSWORD_SCAN_CHARS)
   // Windows paths need separators preserved; shell escaping needs them dropped (`sshpas\s` is still `sshpass`).
-  return passwordFlagIn(line.replace(/\\/g, '/')) || passwordFlagIn(line.replace(/\\/g, ''))
+  return credentialShapeIn(line.replace(/\\/g, '/')) || credentialShapeIn(line.replace(/\\/g, ''))
 }
 
-/** One command as it may be shown in the trail, with explicit password flags removed before truncation can leave a partial secret. */
+/** One command as it may be shown in the trail, with recognisable credentials removed before truncation can leave a partial secret. */
 function safeCommand(text: string): string {
   const first = text.replace(/^[ \t\r\n]+/, '').split('\n')[0] ?? ''
-  return explicitPasswordFlag(first) ? REDACTED : safeLine(first)
+  return credentialInCommand(first) ? REDACTED : safeLine(first)
 }
 
 export interface Trail {
@@ -219,7 +224,8 @@ export function parseTrail(text: string, into: Trail): void {
       } else if (section === 'commands') {
         const parsed = parseCommand(body, carried, versioned)
         if (parsed?.command) {
-          const command = parsed.command === REDACTED ? nextRedactedKey(into) : parsed.command
+          const screened = credentialInCommand(parsed.command) ? REDACTED : parsed.command
+          const command = screened === REDACTED ? nextRedactedKey(into) : screened
           into.commands.set(command, (into.commands.get(command) ?? false) || parsed.failed)
         }
       } else {
