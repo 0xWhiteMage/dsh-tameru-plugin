@@ -23,7 +23,7 @@ test('safe lines: no markup, no control characters, no line breaks, bounded', ()
   assert.ok(safeLine('a'.repeat(500)).endsWith('…'))
 })
 
-test('commands carrying explicit password flags are redacted before they are bounded', () => {
+test('commands carrying credentials are redacted before they are bounded', () => {
   const trail = emptyTrail()
   const calls = new Map<string, { name: string; failed?: boolean }>()
   const call = (id: string, command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name: 'bash', arguments: JSON.stringify({ command }) }] })
@@ -38,6 +38,15 @@ test('commands carrying explicit password flags are redacted before they are bou
     ['openssl-in', 'openssl enc -passin pass:hunter22 file'],
     ['docker', 'docker login -p hunter22 registry.example'],
     ['docker-equals', 'docker login --password=hunter22 registry.example'],
+    ['docker-long-options', `docker --config ${'x'.repeat(70)} login --password=hunter22 registry.example`],
+    ['curl-user', 'curl -u user:hunter22 https://example.com'],
+    ['curl-user-long', 'curl --user=user:hunter22 https://example.com'],
+    ['url-password', 'git clone https://user:hunter22@example.com/repo.git'],
+    ['credential-assignment', 'export DB_PASSWORD=hunter22 && npm start'],
+    ['suffixed-credential-assignment', 'AWS_SECRET_ACCESS_KEY=hunter22 aws s3 ls'],
+    ['authorization-header', "curl -H 'Authorization: Bearer hunter22abcdef' https://example.com"],
+    ['generic-password-flag', 'helm repo add --username user --password hunter22 repo https://example.com'],
+    ['prefixed-token-flag', 'ci publish --access-token hunter22'],
     ['windows', 'C\\\\Tools\\\\sshpass.exe -p hunter22 ssh host'],
     ['hidden', 'sshpass\u200b -p hunter22 ssh host'],
     ['spaced', `sshpass -p${' '.repeat(5000)} hunter22 ssh host`],
@@ -46,10 +55,25 @@ test('commands carrying explicit password flags are redacted before they are bou
     ['escaped-tool', `sshpas\\s -p hunter22 ssh host`],
   ] as const) noteMessage(trail, call(id, command), calls)
   noteMessage(trail, call('plain', 'npm test -- -print'), calls)
+  noteMessage(trail, call('tokenlimit', 'npm test -- --token-limit 100'), calls)
+  noteMessage(trail, call('urluser', 'git clone https://user@example.com/repo.git'), calls)
   const note = renderTrail(trail)
   for (const secret of ['hunter22', 'correcthorse', 'mypass12']) assert.ok(!note.includes(secret), `${secret} must not reach the Artifact Trail`)
   assert.ok(note.includes("[redacted]"))
   assert.match(note, /npm test -- -print/, 'ordinary look-alike flags remain visible')
+  assert.match(note, /--token-limit 100/, 'an option merely sharing a credential prefix remains visible')
+  assert.match(note, /https:\/\/user@example\.com\/repo\.git/, 'a URL without a password remains visible')
+})
+
+
+test('a credential command already in a carried trail is redacted instead of copied forward', () => {
+  const before = emptyTrail()
+  before.commands.set('curl -u user:hunter22 https://example.com', true)
+  const carried = emptyTrail()
+  parseTrail(renderTrail(before), carried)
+  const text = renderTrail(carried)
+  assert.ok(!text.includes('hunter22'))
+  assert.match(text, /- failed: \[redacted\]/)
 })
 
 
