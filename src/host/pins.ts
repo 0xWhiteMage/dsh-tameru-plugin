@@ -63,16 +63,22 @@ function credentialAssignment(text: string): boolean {
   return false
 }
 
-// A credential-header label (`X-API-Key:`, `PRIVATE-TOKEN:`, `signing_key:`) names a header, not a value: the same credential-value
-// shapes as an assignment decide, so environment references and policy prose stay pinnable while a literal refuses.
-const CREDENTIAL_HEADER = /\b(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key)\s*:\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))/gi
+// A credential-header label (`X-API-Key:`, `PRIVATE-TOKEN:`, `signing_key:`) names a header, not a value. The value decides:
+// environment references and policy prose stay pinnable, while credential-looking material or a complete bare value refuses.
+const CREDENTIAL_HEADER = /\b(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key)\s*:\s*(\S{8,})/gi
 
 function credentialHeader(text: string): boolean {
   for (const match of text.matchAll(CREDENTIAL_HEADER)) {
-    if (!completeEnvironmentReference(credentialAssignmentValue(match[0]))) return true
+    const raw = match[1]
+    if (completeEnvironmentReference(raw)) continue
+    const capitals = (raw.match(/[A-Z]/g) || []).length
+    if (raw.length >= 12 || /[0-9]|[^A-Za-z0-9]/.test(raw) || capitals >= 2) return true
+    const after = text.slice((match.index ?? 0) + match[0].length)
+    if (after.length === 0 || "\"'`)]}.,;!?".includes(after[0])) return true
   }
   return false
 }
+
 
 const SECRET_SHAPES: RegExp[] = [
   // Vendor prefixes. `sk-` needs a hyphen; Stripe's live/test keys use an underscore (`sk_live_`, `sk_test_`).

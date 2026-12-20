@@ -142,12 +142,16 @@ test('bare credential header labels are value-aware: literals refuse, references
     'PRIVATE-TOKEN: required for all routes',
     'X-API-Key: required for all API routes',
     "curl -H 'X-Private-Key: required for release builds' https://example.com",
+    "curl -H 'X-Idempotency-Key: request-123' https://example.com",
+    "curl -H 'X-Cache-Key: shard-7' https://example.com",
     'access_key: $DEPLOY_KEY',
     'session-key: ${SESSION_KEY}',
     "curl -H 'X-Access-Key: ${RELEASE_SIGNING_KEY}' https://example.com",
   ]) assert.equal(refusal(fine), undefined, fine)
   for (const secret of [
     'signing_key: hunter22secret',
+    "curl -H 'X-Access-Key: abcdefgh' https://example.com",
+    "curl -H 'PRIVATE-TOKEN: abcdefgh' https://example.com",
     'Signing-Key: hunter22secret',
     'PRIVATE-TOKEN: hunter22secret',
     'api_key: "hunter22secret"',
