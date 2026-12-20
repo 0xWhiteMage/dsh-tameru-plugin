@@ -184,6 +184,7 @@ test('bare credential header labels are value-aware: literals refuse, references
     '{"accessKey": abcdefghijklmnop}',
     "{clientSecret: localConfig.clientSecret+'abcdefghijklmnop'}",
     "{clientSecret: localConfig.clientSecret + 'abcdefghijklmnop'}",
+    "{clientSecret: localConfig?.clientSecret ? 'abcdefghijklmnop' : undefined}",
     "curl -H 'X-Access-Key: abcdefgh' https://example.com",
     'curl -H X-API-Key:abcdefgh https://api.example.com',
     'curl -H X-Signing-Key:abcdefgh https://api.example.com',
