@@ -234,6 +234,11 @@ test('bare credential header labels are value-aware: literals refuse, references
     'Use "{other: 1, clientSecret: null ?? \'abcdefghijklmnop\'}"',
     'Use "quoted text. {other: 1, clientSecret: null ?? \'abcdefghijklmnop\'} "',
     'Use " then {other: "x", clientSecret: null ?? \'abcdefghijklmnop\'}',
+    // Prose slashes are not regex delimiters: pairing them must not swallow the object opener or an inner brace.
+    "x/y {z/w, clientSecret: null ?? 'abcdefghijklmnop'}",
+    "Use foo/bar {other: 1, clientSecret: null ?? 'abcdefghijklmnop'} and baz/qux.",
+    "{a: x/y {b: c/d}, clientSecret: null ?? 'abcdefghijklmnop'}",
+    "{a: 1, b: return /}/ , clientSecret: null ?? 'abcdefghijklmnop'}",
     "{/* c */ clientSecret: null ?? 'abcdefghijklmnop'}",
     "{other: 1, /* c */ clientSecret: null ?? 'abcdefghijklmnop'}",
     "{clientSecret /* c */: null ?? 'abcdefghijklmnop'}",

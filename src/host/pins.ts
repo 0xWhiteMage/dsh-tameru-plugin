@@ -157,6 +157,22 @@ function objectExpressionEnd(text: string, start: number): number {
   return index
 }
 
+/** Whether the `/` at ``index`` opens a regex literal: only where an expression may start. A slash after a value
+ * (word, digit, `)`, `]`, quote) is division or prose, so pairing it with a later slash must not swallow object braces. */
+function regexPosition(text: string, index: number): boolean {
+  let before = index - 1
+  while (before >= 0 && /\s/.test(text[before])) before--
+  if (before < 0) return true
+  const char = text[before]
+  if ('(,=:[!&|?;+-*%^~<>'.includes(char)) return true
+  if (/[A-Za-z_]/.test(char)) {
+    let wordStart = before
+    while (wordStart >= 0 && /[A-Za-z0-9_]/.test(text[wordStart])) wordStart--
+    return /^(?:return|throw|case|typeof|void|delete|yield|await|else|do|in|of|instanceof|new)$/.test(text.slice(wordStart + 1, before + 1))
+  }
+  return false
+}
+
 /** Whether a comma or brace at ``end`` is inside the object opened at ``start``, skipping strings and comments. */
 function insideObjectFrom(text: string, start: number, end: number): boolean {
   let depth = 0
@@ -184,7 +200,7 @@ function insideObjectFrom(text: string, start: number, end: number): boolean {
     } else if (char === '/' && next === '*') {
       blockComment = true
       index++
-    } else if (char === '/') {
+    } else if (char === '/' && regexPosition(text, index)) {
       let regexEnd = index + 1
       let regexEscaped = false
       let characterClass = false
@@ -268,7 +284,7 @@ function codeBraceIndexes(text: string, end: number): number[] {
     } else if (char === '/' && next === '*') {
       blockComment = true
       index++
-    } else if (char === '/') {
+    } else if (char === '/' && regexPosition(text, index)) {
       let regexEnd = index + 1
       let regexEscaped = false
       let characterClass = false
