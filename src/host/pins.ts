@@ -76,7 +76,21 @@ function objectKeyInObject(text: string, index: number): boolean {
   if (delimiter === null) return false
   const at = delimiter.index
   const gap = before.slice(at + 1)
-  if (gap.includes('//') || gap.lastIndexOf('/*') > gap.lastIndexOf('*/')) return false
+  let blockComment = false
+  for (let index = 0; index < gap.length; index++) {
+    if (blockComment) {
+      if (gap.startsWith('*/', index)) {
+        blockComment = false
+        index++
+      }
+    } else if (gap.startsWith('/*', index)) {
+      blockComment = true
+      index++
+    } else if (gap.startsWith('//', index)) {
+      return false
+    }
+  }
+  if (blockComment) return false
   return before[at] === '{' || insideObject(text, at)
 }
 
@@ -203,45 +217,57 @@ function insideObject(text: string, end: number): boolean {
   return false
 }
 
-/** Remove JavaScript comments without cutting `//` inside a string. */
-function withoutJavaScriptComments(text: string): string {
-  let result = ''
+/** Scan JavaScript comments without cutting comment markers inside a string. */
+function scanJavaScriptComments(text: string): { stripped: string, comments: string[] } {
+  let stripped = ''
+  const comments: string[] = []
   let quote = ''
   let escaped = false
   let lineComment = false
   let blockComment = false
+  let commentStart = 0
   for (let index = 0; index < text.length; index++) {
     const char = text[index]
     const next = text[index + 1]
     if (lineComment) {
       if (char === '\n') {
+        comments.push(text.slice(commentStart, index))
         lineComment = false
-        result += char
+        stripped += char
       }
     } else if (blockComment) {
       if (char === '*' && next === '/') {
+        comments.push(text.slice(commentStart, index))
         blockComment = false
         index++
       }
     } else if (quote !== '') {
-      result += char
+      stripped += char
       if (escaped) escaped = false
       else if (char === '\\') escaped = true
       else if (char === quote) quote = ''
     } else if (char === '/' && next === '/') {
       lineComment = true
+      commentStart = index + 2
       index++
     } else if (char === '/' && next === '*') {
       blockComment = true
+      commentStart = index + 2
       index++
     } else if (char === '"' || char === "'" || char === '`') {
       quote = char
-      result += char
+      stripped += char
     } else {
-      result += char
+      stripped += char
     }
   }
-  return result
+  if (lineComment || blockComment) comments.push(text.slice(commentStart))
+  return { stripped, comments }
+}
+
+/** Remove JavaScript comments without cutting `//` inside a string. */
+function withoutJavaScriptComments(text: string): string {
+  return scanJavaScriptComments(text).stripped
 }
 
 /** First index after whitespace and JavaScript comments in a key prefix. */
@@ -263,8 +289,8 @@ function afterJavaScriptTrivia(text: string, start: number): number {
 
 /** Whether a JavaScript comment itself carries credential-shaped material the pin would still copy to the model. */
 function commentCredentialMaterial(text: string): boolean {
-  for (const match of text.matchAll(/\/\*[\s\S]*?(?:\*\/|$)|(?<!:)\/\/[^\n]*(?:\n|$)/g)) {
-    if (/(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,}|[A-Za-z0-9]{16,}/.test(match[0]) || credentialAssignment(match[0]) || credentialHeader(match[0])) return true
+  for (const comment of scanJavaScriptComments(text).comments) {
+    if (/(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,}|[a-z]{16,}/.test(comment) || credentialAssignment(comment) || credentialHeader(comment)) return true
   }
   return false
 }

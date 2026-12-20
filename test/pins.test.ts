@@ -184,6 +184,9 @@ test('bare credential header labels are value-aware: literals refuse, references
     'access_key: $DEPLOY_KEY',
     'session-key: ${SESSION_KEY}',
     "curl -H 'X-Access-Key: ${RELEASE_SIGNING_KEY}' https://example.com",
+    '{/* see https://example.com/docs */ clientSecret: config.clientSecret}',
+    '{clientSecret: process.env.CLIENT_SECRET /* use SecretsManagerClient */}',
+    "{clientSecret: config['/api/*'].clientSecretName}",
     "{['public_signing_key' /* c */]: 'abcdefghijklmnop'}",
     "{[/* c */ 'public_signing_key']: 'abcdefghijklmnop'}",
   ]) assert.equal(refusal(fine), undefined, fine)
