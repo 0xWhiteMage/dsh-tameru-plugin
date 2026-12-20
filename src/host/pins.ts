@@ -107,8 +107,9 @@ function credentialAssignmentValue(matched: string): string {
 function credentialAssignment(text: string): boolean {
   for (const match of text.matchAll(CREDENTIAL_ASSIGNMENT_SHAPE)) {
     const value = credentialAssignmentValue(match[0])
-    if (completeEnvironmentReference(value)) continue
     const start = match.index ?? 0
+    if (/^(?:optional|required)$/i.test(value.replace(/[.,;!?]+$/, '')) && inJavaScriptComment(text, start)) continue
+    if (completeEnvironmentReference(value)) continue
     if (objectKeyInObject(text, start)) continue
     return true
   }
@@ -326,9 +327,10 @@ function insideObject(text: string, end: number): boolean {
 }
 
 /** Scan JavaScript comments without cutting comment markers inside a string. */
-function scanJavaScriptComments(text: string): { stripped: string, comments: string[] } {
+function scanJavaScriptComments(text: string): { stripped: string, comments: string[], ranges: Array<[number, number]> } {
   let stripped = ''
   const comments: string[] = []
+  const ranges: Array<[number, number]> = []
   let quote = ''
   let escaped = false
   let lineComment = false
@@ -340,12 +342,14 @@ function scanJavaScriptComments(text: string): { stripped: string, comments: str
     if (lineComment) {
       if (char === '\n') {
         comments.push(text.slice(commentStart, index))
+        ranges.push([commentStart, index])
         lineComment = false
         stripped += char
       }
     } else if (blockComment) {
       if (char === '*' && next === '/') {
         comments.push(text.slice(commentStart, index))
+        ranges.push([commentStart, index])
         blockComment = false
         index++
       }
@@ -369,8 +373,16 @@ function scanJavaScriptComments(text: string): { stripped: string, comments: str
       stripped += char
     }
   }
-  if (lineComment || blockComment) comments.push(text.slice(commentStart))
-  return { stripped, comments }
+  if (lineComment || blockComment) {
+    comments.push(text.slice(commentStart))
+    ranges.push([commentStart, text.length])
+  }
+  return { stripped, comments, ranges }
+}
+
+/** Whether an offset lies inside JavaScript comment text. */
+function inJavaScriptComment(text: string, index: number): boolean {
+  return scanJavaScriptComments(text).ranges.some(([start, end]) => index >= start && index < end)
 }
 
 /** Remove JavaScript comments without cutting `//` inside a string. */
@@ -543,8 +555,7 @@ export function refusal(text: string): string | undefined {
   const chars = codePointLength(text)
   if (chars > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${chars}).`
   const independentCredential = SECRET_SHAPES.some(shape => shape.test(text))
-  const uncommentedText = withoutJavaScriptComments(text)
-  const assignmentCredential = credentialAssignment(uncommentedText) || objectCredentialExpression(text) || passphraseAssignment(uncommentedText) || multiwordPassphraseAssignment(uncommentedText) || credentialHeader(uncommentedText) || commentCredentialMaterial(text)
+  const assignmentCredential = credentialAssignment(text) || objectCredentialExpression(text) || passphraseAssignment(text) || multiwordPassphraseAssignment(text) || credentialHeader(text)
   if (independentCredential || (!exactPasswordLengthPolicy(text) && assignmentCredential)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
   return undefined
 }
