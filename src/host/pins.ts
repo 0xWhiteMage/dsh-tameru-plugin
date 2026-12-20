@@ -95,6 +95,49 @@ function credentialAssignment(text: string): boolean {
   return false
 }
 
+// A credential-named key in object position can carry its literal behind fallback syntax the assignment shape never
+// reaches (`{clientSecret: null ?? '…'}`, `{clientSecret: cond ? '…' : fallback}`). The whole value expression up to
+// the object boundary decides: a complete environment or property reference stays pinnable, anything else refuses.
+const OBJECT_CREDENTIAL_KEY = /[{,]\s*["']?(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:private|access|auth|session|signing|encryption|functions|subscription)[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token)|password|passwd|passphrase|secret|token)["']?\s*[:=]\s*/gi
+
+/** Index where the object-value expression starting at `start` ends: the next top-level `,` or the object's `}`. */
+function objectExpressionEnd(text: string, start: number): number {
+  let depth = 0
+  let index = start
+  while (index < text.length) {
+    const char = text[index]
+    if (char === '"' || char === "'" || char === '`') {
+      index++
+      while (index < text.length && text[index] !== char) {
+        if (text[index] === '\\') index++
+        index++
+      }
+    } else if (char === '(' || char === '[' || char === '{') {
+      depth++
+    } else if (char === '}') {
+      if (depth === 0) return index
+      depth--
+    } else if ((char === ')' || char === ']') && depth > 0) {
+      depth--
+    } else if (char === ',' && depth === 0) {
+      return index
+    }
+    index++
+  }
+  return index
+}
+
+function objectCredentialExpression(text: string): boolean {
+  for (const match of text.matchAll(OBJECT_CREDENTIAL_KEY)) {
+    const start = (match.index ?? 0) + match[0].length
+    const expression = text.slice(start, objectExpressionEnd(text, start)).trim()
+    if (expression === '') continue
+    if (completeEnvironmentReference(expression) || completePropertyReference(expression)) continue
+    return true
+  }
+  return false
+}
+
 // A credential-header label (`X-API-Key:`, `PRIVATE-TOKEN:`, `signing_key:`) names a header, not a value. Key-only forms use `=`
 // in the assignment shape; their colon form is classified here. The value decides: environment references and policy prose stay
 // pinnable, while credential-looking material or a complete bare value refuses.
@@ -208,7 +251,7 @@ export function refusal(text: string): string | undefined {
   const chars = codePointLength(text)
   if (chars > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${chars}).`
   const independentCredential = SECRET_SHAPES.some(shape => shape.test(text))
-  const assignmentCredential = credentialAssignment(text) || passphraseAssignment(text) || multiwordPassphraseAssignment(text) || credentialHeader(text)
+  const assignmentCredential = credentialAssignment(text) || objectCredentialExpression(text) || passphraseAssignment(text) || multiwordPassphraseAssignment(text) || credentialHeader(text)
   if (independentCredential || (!exactPasswordLengthPolicy(text) && assignmentCredential)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
   return undefined
 }
