@@ -81,8 +81,10 @@ function credentialHeader(text: string): boolean {
       shellClosed ||= "\"'`".includes(value.at(-1)!)
       value = value.slice(0, -1)
     }
+    const valueStart = (match.index ?? 0) + match[0].length - raw.length
+    if (text[valueStart - 1] === ':') return true
     const capitals = (value.match(/[A-Z]/g) || []).length
-    if (value.length >= 12 || /[0-9]|[^A-Za-z0-9]/.test(value) || capitals >= 2) return true
+    if (/[0-9]|[^A-Za-z0-9]/.test(value) || capitals >= 2) return true
     const after = text.slice((match.index ?? 0) + match[0].length)
     if (after.length === 0 || shellClosed || "\"'`)]}.,;!?".includes(after[0])) return true
   }

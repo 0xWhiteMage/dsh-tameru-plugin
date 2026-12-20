@@ -145,6 +145,7 @@ test('bare credential header labels are value-aware: literals refuse, references
     "curl -H 'X-Idempotency-Key: request-123' https://example.com",
     "curl -H 'X-Cache-Key: shard-7' https://example.com",
     'X-API-Key: required, except for health checks',
+    'X-API-Key: automatically required for all API routes',
     'access_key: $DEPLOY_KEY',
     'session-key: ${SESSION_KEY}',
     "curl -H 'X-Access-Key: ${RELEASE_SIGNING_KEY}' https://example.com",
@@ -152,6 +153,8 @@ test('bare credential header labels are value-aware: literals refuse, references
   for (const secret of [
     'signing_key: hunter22secret',
     "curl -H 'X-Access-Key: abcdefgh' https://example.com",
+    'curl -H X-API-Key:abcdefgh https://api.example.com',
+    'curl -H X-Signing-Key:abcdefgh https://api.example.com',
     "curl -H 'PRIVATE-TOKEN: abcdefgh' https://example.com",
     "curl -H 'X-Functions-Key: hunter22secret' https://example.com",
     "curl -H 'Ocp-Apim-Subscription-Key: hunter22secret' https://example.com",
