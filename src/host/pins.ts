@@ -63,6 +63,17 @@ function credentialAssignment(text: string): boolean {
   return false
 }
 
+// A bare credential-header label (`PRIVATE-TOKEN:`, `signing_key:`) names a header, not a value: the same credential-value shapes as an
+// assignment decide, so `signing_key: process.env.X` and `Signing-Key: required for release builds` stay pinnable while a literal refuses.
+const BARE_CREDENTIAL_HEADER = /\b(?:private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key)\s*:\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))/gi
+
+function bareCredentialHeader(text: string): boolean {
+  for (const match of text.matchAll(BARE_CREDENTIAL_HEADER)) {
+    if (!completeEnvironmentReference(credentialAssignmentValue(match[0]))) return true
+  }
+  return false
+}
+
 const SECRET_SHAPES: RegExp[] = [
   // Vendor prefixes. `sk-` needs a hyphen; Stripe's live/test keys use an underscore (`sk_live_`, `sk_test_`).
   /\bsk[-_](?:live_|test_)?[A-Za-z0-9_-]{16,}/, // OpenAI/Anthropic/Stripe
@@ -78,8 +89,9 @@ const SECRET_SHAPES: RegExp[] = [
   /\bssh-(?:rsa|dss|ed25519|ecdsa)\s+AAAA[A-Za-z0-9+/]{20,}/, // OpenSSH public key
   // An HTTP auth header: `Authorization: Bearer …`, `Authorization: Basic …`.
   /\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S{8,}/i,
-  // A credential-named HTTP header such as `X-API-Key: …`, `PRIVATE-TOKEN: …` or `X-Client-Secret: …`.
-  /\b(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key)\s*:\s*\S{8,}/i,
+  // A credential-named `X-…` HTTP header such as `X-API-Key: …` or `X-Client-Secret: …`. Bare labels (`PRIVATE-TOKEN:`, `signing_key:`)
+  // are value-aware in `bareCredentialHeader` below: env references and prose after the colon are not credentials.
+  /\b(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:))\s*:\s*\S{8,}/i,
   // A URL with a password in it: `postgres://user:pass@host/db`, `https://key:secret@…`.
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]{4,}@/i,
   // A connection-string account key (`AccountKey=…`), and the Slack/Discord webhook URLs.
@@ -149,7 +161,7 @@ export function refusal(text: string): string | undefined {
   const chars = codePointLength(text)
   if (chars > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${chars}).`
   const independentCredential = SECRET_SHAPES.some(shape => shape.test(text))
-  const assignmentCredential = credentialAssignment(text) || passphraseAssignment(text) || multiwordPassphraseAssignment(text)
+  const assignmentCredential = credentialAssignment(text) || passphraseAssignment(text) || multiwordPassphraseAssignment(text) || bareCredentialHeader(text)
   if (independentCredential || (!exactPasswordLengthPolicy(text) && assignmentCredential)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
   return undefined
 }

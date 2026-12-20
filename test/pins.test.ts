@@ -133,6 +133,27 @@ test('environment-variable references pass the credential screen, literals still
   ]) assert.ok(refusal(secret), secret)
 })
 
+// A bare credential-header label names a header, not a value: literal credential material still refuses, but a complete environment
+// reference or ordinary policy prose after the colon is not the secret itself.
+test('bare credential header labels are value-aware: literals refuse, references and prose pass', () => {
+  for (const fine of [
+    'Signing-Key: required for release builds',
+    'signing_key: process.env.RELEASE_SIGNING_KEY',
+    'PRIVATE-TOKEN: required for all routes',
+    'access_key: $DEPLOY_KEY',
+    'session-key: ${SESSION_KEY}',
+  ]) assert.equal(refusal(fine), undefined, fine)
+  for (const secret of [
+    'signing_key: hunter22secret',
+    'Signing-Key: hunter22secret',
+    'PRIVATE-TOKEN: hunter22secret',
+    'api_key: "hunter22secret"',
+    'encryption-key: abcdefgh',
+    'signing_key: ${RELEASE_SIGNING_KEY:-hunter22secret}',
+    'signing_key: process.env.X,hunter22',
+  ]) assert.ok(refusal(secret), secret)
+})
+
 test('pins in a file persist across instances, survive damage, and leave nothing else behind', () => {
   const folder = dir()
   try {
