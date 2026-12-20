@@ -170,6 +170,8 @@ test('bare credential header labels are value-aware: literals refuse, references
     '{clientSecret: keys[0].clientSecret /* release config */}',
     '{clientSecret: process.env.CLIENT_SECRET /* injected at runtime */}',
     '{clientSecret: process.env.CLIENT_SECRET /* injected-at-runtime */}',
+    '{clientSecret: process.env.X /* token: optional */}',
+    '{clientSecret: process.env.X /* token: required */}',
     "{['clientSecret']: localConfig.clientSecret}",
     "{[`clientSecret`]: localConfig.clientSecret}",
     "{'X-Functions-Key': localConfig.functionsKey}",

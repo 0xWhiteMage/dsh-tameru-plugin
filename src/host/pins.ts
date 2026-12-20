@@ -102,6 +102,7 @@ function credentialAssignmentValue(matched: string): string {
 function credentialAssignment(text: string): boolean {
   for (const match of text.matchAll(CREDENTIAL_ASSIGNMENT_SHAPE)) {
     const value = credentialAssignmentValue(match[0])
+    if (/^(?:optional|required)$/i.test(value.replace(/[.,;!?]+$/, ''))) continue
     if (completeEnvironmentReference(value)) continue
     const start = match.index ?? 0
     if (objectKeyInObject(text, start)) continue
