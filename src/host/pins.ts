@@ -142,10 +142,10 @@ function objectExpressionEnd(text: string, start: number): number {
         blockComment = false
         index++
       }
-    } else if (char === '/' && next === '/') {
+    } else if (char === '/' && next === '/' && javascriptCommentMarker(text, index)) {
       lineComment = true
       index++
-    } else if (char === '/' && next === '*') {
+    } else if (char === '/' && next === '*' && javascriptCommentMarker(text, index)) {
       blockComment = true
       index++
     } else if (char === '"' || char === "'" || char === '`') {
@@ -331,6 +331,16 @@ function insideObject(text: string, end: number): boolean {
   return false
 }
 
+/** Whether a slash pair is a plausible JavaScript comment opener rather than prose, a link or a glob. */
+function javascriptCommentMarker(text: string, index: number): boolean {
+  if (text[index] === '/' && text[index + 1] === '/') {
+    if ((index > 0 && text[index - 1] === ':') || SCHEME_RELATIVE_LINK.test(text.slice(index))) return false
+  }
+  if (index === 0) return true
+  const before = text[index - 1]
+  return /\s/.test(before) || '([{=,:;!&|?+-*%^~<>"\'`'.includes(before)
+}
+
 /** Scan JavaScript comments without cutting comment markers inside a string. */
 function scanJavaScriptComments(text: string): { stripped: string, comments: string[], ranges: Array<[number, number]> } {
   let stripped = ''
@@ -363,11 +373,11 @@ function scanJavaScriptComments(text: string): { stripped: string, comments: str
       if (escaped) escaped = false
       else if (char === '\\') escaped = true
       else if (char === quote) quote = ''
-    } else if (char === '/' && next === '/') {
+    } else if (char === '/' && next === '/' && javascriptCommentMarker(text, index)) {
       lineComment = true
       commentStart = index + 2
       index++
-    } else if (char === '/' && next === '*') {
+    } else if (char === '/' && next === '*' && javascriptCommentMarker(text, index)) {
       blockComment = true
       commentStart = index + 2
       index++
