@@ -71,6 +71,11 @@ function objectKeyBefore(text: string, index: number): boolean {
 }
 
 /** Whether ``index`` is a key inside an unmatched object rather than comma-delimited prose. */
+/** Whether a whole JavaScript comment only gives a policy status rather than a credential value. */
+function credentialPolicyStatus(comment: string): boolean {
+  return /^\s*(?:[a-z0-9]+[-_])?(?:password|passwd|passphrase|secret|token|key)\s*[:=]\s*(?:optional|required)\s*[.,;!?]*\s*$/i.test(comment)
+}
+
 function objectKeyInObject(text: string, index: number): boolean {
   const before = text.slice(0, index)
   const delimiter = /([{,])(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*)?["'`]?[A-Za-z0-9_-]*$/.exec(before)
@@ -102,7 +107,6 @@ function credentialAssignmentValue(matched: string): string {
 function credentialAssignment(text: string): boolean {
   for (const match of text.matchAll(CREDENTIAL_ASSIGNMENT_SHAPE)) {
     const value = credentialAssignmentValue(match[0])
-    if (/^(?:optional|required)$/i.test(value.replace(/[.,;!?]+$/, ''))) continue
     if (completeEnvironmentReference(value)) continue
     const start = match.index ?? 0
     if (objectKeyInObject(text, start)) continue
@@ -394,6 +398,7 @@ function afterJavaScriptTrivia(text: string, start: number): number {
 /** Whether a JavaScript comment itself carries credential-shaped material the pin would still copy to the model. */
 function commentCredentialMaterial(text: string): boolean {
   for (const comment of scanJavaScriptComments(text).comments) {
+    if (credentialPolicyStatus(comment)) continue
     if (/(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,}|[a-z]{16,}/.test(comment) || credentialAssignment(comment) || credentialHeader(comment)) return true
   }
   return false

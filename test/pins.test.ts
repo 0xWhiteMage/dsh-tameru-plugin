@@ -198,6 +198,8 @@ test('bare credential header labels are value-aware: literals refuse, references
   ]) assert.equal(refusal(fine), undefined, fine)
   for (const secret of [
     'signing_key: hunter22secret',
+    'password: optional',
+    'token: required',
     'For release builds, signing_key: hunter22secret',
     'For release builds, clientSecret=abcdefghijklmnop',
     'privateKey: abcdefghijklmnop',
