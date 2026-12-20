@@ -66,7 +66,16 @@ function completePropertyReference(value: string): boolean {
 
 /** Whether ``index`` starts an object key, allowing a quoted key. */
 function objectKeyBefore(text: string, index: number): boolean {
-  return /[{,]\s*["']?$/.test(text.slice(0, index))
+  return /[{,]\s*["'`]?$/.test(text.slice(0, index))
+}
+
+/** Whether ``index`` is a key inside an unmatched object rather than comma-delimited prose. */
+function objectKeyInObject(text: string, index: number): boolean {
+  const before = text.slice(0, index)
+  const delimiter = /([{,])(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[\s*)?["'`]?[A-Za-z0-9_-]*$/.exec(before)
+  if (delimiter === null) return false
+  const at = delimiter.index
+  return before[at] === '{' || insideObject(text, at)
 }
 
 function credentialAssignmentValue(matched: string): string {
@@ -78,7 +87,7 @@ function credentialAssignment(text: string): boolean {
     const value = credentialAssignmentValue(match[0])
     if (completeEnvironmentReference(value)) continue
     const start = match.index ?? 0
-    if (objectKeyBefore(text, start)) continue
+    if (objectKeyInObject(text, start)) continue
     return true
   }
   return false
@@ -87,15 +96,31 @@ function credentialAssignment(text: string): boolean {
 // A credential-named key in object position can carry its literal behind fallback syntax the assignment shape never
 // reaches (`{clientSecret: null ?? '…'}`, `{clientSecret: cond ? '…' : fallback}`). The whole value expression up to
 // the object boundary decides: a complete environment or property reference stays pinnable, anything else refuses.
-const OBJECT_CREDENTIAL_KEY = /[{,]\s*(?:\[\s*)?["']?(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:private|access|auth|session|signing|encryption|functions|subscription)[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token)|password|passwd|passphrase|secret|token)["']?(?:\s*\])?\s*[:=]\s*/gi
+const OBJECT_CREDENTIAL_KEY = /[{,](?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[\s*)?["'`]?(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)|proxy-authorization|authorization|(?:[a-z0-9]+[-_])+(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:[a-z0-9]+[-_])*(?:private|access|auth|api|session|signing|encryption|functions|subscription)[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token)|password|passwd|passphrase|secret|token)["'`]?(?:\s*\])?(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*[:=]\s*/gi
 
 /** Index where the object-value expression starting at `start` ends: the next top-level `,` or the object's `}`. */
 function objectExpressionEnd(text: string, start: number): number {
   let depth = 0
   let index = start
+  let lineComment = false
+  let blockComment = false
   while (index < text.length) {
     const char = text[index]
-    if (char === '"' || char === "'" || char === '`') {
+    const next = text[index + 1]
+    if (lineComment) {
+      if (char === '\n') lineComment = false
+    } else if (blockComment) {
+      if (char === '*' && next === '/') {
+        blockComment = false
+        index++
+      }
+    } else if (char === '/' && next === '/') {
+      lineComment = true
+      index++
+    } else if (char === '/' && next === '*') {
+      blockComment = true
+      index++
+    } else if (char === '"' || char === "'" || char === '`') {
       index++
       while (index < text.length && text[index] !== char) {
         if (text[index] === '\\') index++
@@ -116,11 +141,117 @@ function objectExpressionEnd(text: string, start: number): number {
   return index
 }
 
+/** Whether a comma or brace at ``end`` is inside the object opened at ``start``, skipping strings and comments. */
+function insideObjectFrom(text: string, start: number, end: number): boolean {
+  let depth = 0
+  let quote = ''
+  let escaped = false
+  let lineComment = false
+  let blockComment = false
+  for (let index = start; index < end; index++) {
+    const char = text[index]
+    const next = text[index + 1]
+    if (lineComment) {
+      if (char === '\n') lineComment = false
+    } else if (blockComment) {
+      if (char === '*' && next === '/') {
+        blockComment = false
+        index++
+      }
+    } else if (quote !== '') {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = ''
+    } else if (char === '/' && next === '/') {
+      lineComment = true
+      index++
+    } else if (char === '/' && next === '*') {
+      blockComment = true
+      index++
+    } else if (char === '/') {
+      let regexEnd = index + 1
+      let regexEscaped = false
+      let characterClass = false
+      while (regexEnd < end && text[regexEnd] !== '\n') {
+        const part = text[regexEnd]
+        if (regexEscaped) regexEscaped = false
+        else if (part === '\\') regexEscaped = true
+        else if (part === '[') characterClass = true
+        else if (part === ']') characterClass = false
+        else if (part === '/' && !characterClass) break
+        regexEnd++
+      }
+      if (regexEnd < end && text[regexEnd] === '/') index = regexEnd
+    } else if (char === '"' || char === "'" || char === '`') {
+      quote = char
+    } else if (char === '{') {
+      depth++
+    } else if (char === '}') {
+      depth = Math.max(0, depth - 1)
+    }
+  }
+  return depth > 0
+}
+
+/** Whether a comma or brace at ``end`` is inside an unmatched object brace, ignoring prose before each candidate object. */
+function insideObject(text: string, end: number): boolean {
+  for (let start = end - 1; start >= 0; start--) {
+    if (text[start] === '{' && insideObjectFrom(text, start, end)) return true
+  }
+  return false
+}
+
+/** Remove JavaScript comments without cutting `//` inside a string. */
+function withoutJavaScriptComments(text: string): string {
+  let result = ''
+  let quote = ''
+  let escaped = false
+  let lineComment = false
+  let blockComment = false
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]
+    const next = text[index + 1]
+    if (lineComment) {
+      if (char === '\n') {
+        lineComment = false
+        result += char
+      }
+    } else if (blockComment) {
+      if (char === '*' && next === '/') {
+        blockComment = false
+        index++
+      }
+    } else if (quote !== '') {
+      result += char
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = ''
+    } else if (char === '/' && next === '/') {
+      lineComment = true
+      index++
+    } else if (char === '/' && next === '*') {
+      blockComment = true
+      index++
+    } else if (char === '"' || char === "'" || char === '`') {
+      quote = char
+      result += char
+    } else {
+      result += char
+    }
+  }
+  return result
+}
+
 function objectCredentialExpression(text: string): boolean {
   for (const match of text.matchAll(OBJECT_CREDENTIAL_KEY)) {
-    const start = (match.index ?? 0) + match[0].length
+    const delimiter = match.index ?? 0
+    if (text[delimiter] !== '{' && !insideObject(text, delimiter)) continue
+    if (/^[{,]\s*\[\s*(?!["'`])/.test(match[0])) continue
+    const key = match[0].replace(/^[{,]\s*(?:\[\s*)?["'`]?/, '').replace(/["'`]?(?:\s*\])?\s*[:=]\s*$/, '')
+    if (/^(?:[a-z0-9]+[-_])*public[-_](?:signing|verification|verify)[-_]?key$/i.test(key)) continue
+    const start = delimiter + match[0].length
     const end = objectExpressionEnd(text, start)
-    const expression = text.slice(start, end).replace(/\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*/g, ' ').trim()
+    const expression = withoutJavaScriptComments(text.slice(start, end)).trim()
     if (expression === '') continue
     if (completeEnvironmentReference(expression) || completePropertyReference(expression)) {
       const afterObject = text[end] === '}' ? text[end + 1] : undefined
@@ -149,7 +280,7 @@ function credentialHeader(text: string): boolean {
     const valueStart = (match.index ?? 0) + match[0].length - raw.length
     // Inside an object literal a property-access value is a configuration reference, not the key text; a bare word stays ambiguous.
     const start = match.index ?? 0
-    if (objectKeyBefore(text, start)) continue
+    if (objectKeyInObject(text, start)) continue
     if (text[valueStart - 1] === ':') return true
     const capitals = (value.match(/[A-Z]/g) || []).length
     if (/[0-9]|[^A-Za-z0-9]/.test(value) || capitals >= 2) return true
