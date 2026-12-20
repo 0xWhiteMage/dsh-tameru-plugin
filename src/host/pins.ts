@@ -49,7 +49,7 @@ const ENVIRONMENT_REFERENCE = /^(?:process\.env(?:\.[A-Za-z_$][\w$]*|\[(?:"[A-Za
 function completeEnvironmentReference(value: string): boolean {
   if (value.startsWith('"') || value.startsWith("'") || value.startsWith('`')) return false
   const match = ENVIRONMENT_REFERENCE.exec(value)
-  return match !== null && /^[)\]}.,;!?]*$/.test(value.slice(match[0].length))
+  return match !== null && /^[)\]}.,;!?\'"`]*$/.test(value.slice(match[0].length))
 }
 
 function credentialAssignmentValue(matched: string): string {
