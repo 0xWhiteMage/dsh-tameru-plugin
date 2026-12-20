@@ -22,7 +22,7 @@ const ZIP_PASSWORD = /(?:^|[\s\"'])-P\s*\S/
 const URL_PASSWORD = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/i
 const GENERIC_CREDENTIAL_FLAG = /(?:^|\s)--[a-z0-9_-]*(?:password|passwd|token|secret|api[-_]?key)(?:=|\s+\S)/i
 const CREDENTIAL_ASSIGNMENT = /(?:^|\s)(?:export\s+)?[A-Za-z0-9_]*(?:password|passwd|passphrase|secret|token|api[_-]?key)[A-Za-z0-9_]*\s*=\s*\S+/i
-const CREDENTIAL_HEADER = /\b(?:proxy-authorization|authorization|x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|key|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key)\s*:\s*\S+/i
+const CREDENTIAL_HEADER = /\b(?:proxy-authorization|authorization|x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key)\s*:\s*\S+/i
 
 /** True when a command line carries a recognisable credential. Detection is deliberately conservative: a rare look-alike is redacted
  * rather than a credential copied forward. Only a bounded prefix is scanned; the visible entry is capped much earlier, so a credential
