@@ -75,10 +75,16 @@ function credentialHeader(text: string): boolean {
   for (const match of text.matchAll(CREDENTIAL_HEADER)) {
     const raw = match[1]
     if (completeEnvironmentReference(raw)) continue
-    const capitals = (raw.match(/[A-Z]/g) || []).length
-    if (raw.length >= 12 || /[0-9]|[^A-Za-z0-9]/.test(raw) || capitals >= 2) return true
+    let value = raw
+    let shellClosed = false
+    while (value.length > 0 && "\"'`)]}.,;!?".includes(value.at(-1)!)) {
+      shellClosed ||= "\"'`".includes(value.at(-1)!)
+      value = value.slice(0, -1)
+    }
+    const capitals = (value.match(/[A-Z]/g) || []).length
+    if (value.length >= 12 || /[0-9]|[^A-Za-z0-9]/.test(value) || capitals >= 2) return true
     const after = text.slice((match.index ?? 0) + match[0].length)
-    if (after.length === 0 || "\"'`)]}.,;!?".includes(after[0])) return true
+    if (after.length === 0 || shellClosed || "\"'`)]}.,;!?".includes(after[0])) return true
   }
   return false
 }

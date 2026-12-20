@@ -144,6 +144,7 @@ test('bare credential header labels are value-aware: literals refuse, references
     "curl -H 'X-Private-Key: required for release builds' https://example.com",
     "curl -H 'X-Idempotency-Key: request-123' https://example.com",
     "curl -H 'X-Cache-Key: shard-7' https://example.com",
+    'X-API-Key: required, except for health checks',
     'access_key: $DEPLOY_KEY',
     'session-key: ${SESSION_KEY}',
     "curl -H 'X-Access-Key: ${RELEASE_SIGNING_KEY}' https://example.com",
