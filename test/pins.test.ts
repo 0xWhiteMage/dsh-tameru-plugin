@@ -172,6 +172,9 @@ test('bare credential header labels are value-aware: literals refuse, references
     '{clientSecret: process.env.CLIENT_SECRET /* injected-at-runtime */}',
     '{clientSecret: process.env.X /* token: optional */}',
     '{clientSecret: process.env.X /* token: required */}',
+    "Use 1/2 then {other: '/x', clientSecret: config.clientSecret}",
+    'Use "{...base, clientSecret: config.clientSecret}"',
+    'Use "{other, clientSecret: config.clientSecret}"',
     "{['clientSecret']: localConfig.clientSecret}",
     "{[`clientSecret`]: localConfig.clientSecret}",
     "{'X-Functions-Key': localConfig.functionsKey}",
@@ -239,6 +242,8 @@ test('bare credential header labels are value-aware: literals refuse, references
     'Use "{other: 1, clientSecret: null ?? \'abcdefghijklmnop\'}"',
     'Use "quoted text. {other: 1, clientSecret: null ?? \'abcdefghijklmnop\'} "',
     'Use " then {other: "x", clientSecret: null ?? \'abcdefghijklmnop\'}',
+    'Use "{...base, clientSecret: null ?? \'abcdefghijklmnop\'}"',
+    'Use "{other, clientSecret: null ?? \'abcdefghijklmnop\'}"',
     // Prose slashes are not regex delimiters: pairing them must not swallow the object opener or an inner brace.
     "x/y {z/w, clientSecret: null ?? 'abcdefghijklmnop'}",
     "Use foo/bar {other: 1, clientSecret: null ?? 'abcdefghijklmnop'} and baz/qux.",
