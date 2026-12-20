@@ -44,6 +44,7 @@ export interface PinStore {
 const CREDENTIAL_ASSIGNMENT_SHAPE = /(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)\s*[:=]\s*(?!\d+\s*-?\s*(?:characters|character|chars|char)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:private|access|auth|session|signing|encryption|functions|subscription)[_-]?key(?=\s*=)|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token))\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$))))/gi
 
 const ENVIRONMENT_REFERENCE = /^(?:process\.env(?:\.[A-Za-z_$][\w$]*|\[(?:"[A-Za-z_$][\w$]*"|'[A-Za-z_$][\w$]*')\])|\$\{[A-Za-z_$][\w$]*\}|\$[A-Za-z_]\w*)/
+const PROPERTY_REFERENCE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\])+/
 
 /** Whether a whole unquoted assignment value only names an environment variable, ignoring closing syntax and sentence punctuation after it. */
 function completeEnvironmentReference(value: string): boolean {
@@ -54,6 +55,13 @@ function completeEnvironmentReference(value: string): boolean {
   // A bare `$NAME` does not expand inside single quotes, so a shell-closed one can be the literal password rather than a reference.
   if (match[0].startsWith('$') && !match[0].startsWith('${') && rest.startsWith("'")) return false
   return /^[)\]}.,;!?\'"`]*$/.test(rest)
+}
+
+/** Whether a whole unquoted object value only names another property, ignoring closing syntax after it. */
+function completePropertyReference(value: string): boolean {
+  if (value.startsWith('"') || value.startsWith("'") || value.startsWith('`')) return false
+  const match = PROPERTY_REFERENCE.exec(value)
+  return match !== null && /^[)\]}.,;!?\'"`]*$/.test(value.slice(match[0].length))
 }
 
 function credentialAssignmentValue(matched: string): string {
@@ -83,6 +91,8 @@ function credentialHeader(text: string): boolean {
       value = value.slice(0, -1)
     }
     const valueStart = (match.index ?? 0) + match[0].length - raw.length
+    // Inside an object literal a property-access value is a configuration reference, not the key text; a bare word stays ambiguous.
+    if (/[{,]\s*$/.test(text.slice(0, match.index ?? 0)) && completePropertyReference(raw)) continue
     if (text[valueStart - 1] === ':') return true
     const capitals = (value.match(/[A-Z]/g) || []).length
     if (/[0-9]|[^A-Za-z0-9]/.test(value) || capitals >= 2) return true
