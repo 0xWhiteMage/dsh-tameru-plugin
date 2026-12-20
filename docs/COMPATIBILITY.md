@@ -16,7 +16,7 @@
 | `ctx.tokenMeter.measure`, `estimateMessage` | pressure, prices | documented |
 | `ctx.llm.resolveModelInfo` | the context window | documented |
 | `session.surface`, `session.append`, `session.seq`, `session.deriveMessages` | reading and writing the chat | documented |
-| **`session.eventAt`, `session.deriveEventMessage`** | reading single events | **marked deprecated for new code**, but the Harness's own pruner and compaction backend still use them and there is no synchronous alternative. They are used in one place each (`shorten.ts`, `originals.ts`, `trail.ts`); expect to migrate them when the Harness offers a replacement. |
+| **`session.eventAt`, `session.deriveEventMessage`** | reading single events | **marked deprecated for new code**, but the Harness's own pruner and compaction backend still use them and there is no synchronous alternative. They are used in a few host files (`eventAt` in `api.ts`, `grep.ts`, `originals.ts`, `plan.ts`, `shorten.ts` and `trail.ts`; `deriveEventMessage` in `shorten.ts`); expect to migrate them when the Harness offers a replacement. |
 | `compaction/prune` + replacing `tool/result` (`surfaceOp` replace, `sourceEventSeqs`) | every write | documented in the compaction packages; the Session enforces that a replacement changes only the content |
 | `ctx.subprocess.spawn` | the engine worker | documented; piped `stdin` and `stdout` on the handle |
 | `ctx.tools.register`, `ctx.commands.register`, `ctx.systemPrompt.section`, `ctx.connection.fetch.register` | tool, command, pins, panel route | documented |
