@@ -151,6 +151,7 @@ test('bare credential header labels are value-aware: literals refuse, references
     'signing_key: process.env.RELEASE_SIGNING_KEY',
     'privateKey: process.env.PRIVATE_KEY',
     'Use {privateKey: localConfig.privateKey}',
+    'Use {privateKey: localConfig.privateKey} in production.',
     "Use {privateKey: localConfig['privateKey']}",
     '{clientSecret: localConfig.clientSecret}',
     '{"clientSecret": localConfig.clientSecret}',
