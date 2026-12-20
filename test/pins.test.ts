@@ -109,6 +109,9 @@ test('environment-variable references pass the credential screen, literals still
     'refreshToken=process.env.REFRESH_TOKEN.',
     'passphrase=$SSH_PASSPHRASE',
     'passphrase=$SSH_PASSPHRASE.',
+    'Use {clientSecret: process.env.OAUTH_CLIENT_SECRET}',
+    'Use (clientSecret=process.env.OAUTH_CLIENT_SECRET) in production',
+    'apiToken=${API_TOKEN}.',
   ]) assert.equal(refusal(fine), undefined, fine)
   for (const secret of [
     'clientSecret=abcdefghijklmnop',
@@ -120,6 +123,8 @@ test('environment-variable references pass the credential screen, literals still
     'clientSecret=${OAUTH_CLIENT_SECRET:-abcdefghijklmnop}',
     'clientSecret=process.env.OAUTH_CLIENT_SECRET,abcdefghijklmnop',
     'clientSecret=process.env.OAUTH_CLIENT_SECRET;abcdefghijklmnop',
+    'clientSecret=process.env.OAUTH_CLIENT_SECRET}-extra',
+    'clientSecret=process.env.OAUTH_CLIENT_SECRET)abcdefghijklmnop',
   ]) assert.ok(refusal(secret), secret)
 })
 

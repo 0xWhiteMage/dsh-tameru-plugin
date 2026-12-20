@@ -43,12 +43,13 @@ export interface PinStore {
 // words." (prose continues after the comma) passes. A complete unquoted environment-variable reference is not the secret value.
 const CREDENTIAL_ASSIGNMENT_SHAPE = /(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)\s*[:=]\s*(?!\d+\s*-?\s*(?:characters|character|chars|char)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token))\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$))))/gi
 
-const ENVIRONMENT_REFERENCE = /^(?:process\.env(?:\.[A-Za-z_$][\w$]*|\[(?:"[A-Za-z_$][\w$]*"|'[A-Za-z_$][\w$]*')\])|\$\{[A-Za-z_$][\w$]*\}|\$[A-Za-z_]\w*)$/
+const ENVIRONMENT_REFERENCE = /^(?:process\.env(?:\.[A-Za-z_$][\w$]*|\[(?:"[A-Za-z_$][\w$]*"|'[A-Za-z_$][\w$]*')\])|\$\{[A-Za-z_$][\w$]*\}|\$[A-Za-z_]\w*)/
 
-/** Whether a whole unquoted assignment value only names an environment variable, ignoring sentence punctuation after it. */
+/** Whether a whole unquoted assignment value only names an environment variable, ignoring closing syntax and sentence punctuation after it. */
 function completeEnvironmentReference(value: string): boolean {
   if (value.startsWith('"') || value.startsWith("'") || value.startsWith('`')) return false
-  return ENVIRONMENT_REFERENCE.test(value.replace(/[.,;!?]+$/, ''))
+  const match = ENVIRONMENT_REFERENCE.exec(value)
+  return match !== null && /^[)\]}.,;!?]*$/.test(value.slice(match[0].length))
 }
 
 function credentialAssignmentValue(matched: string): string {
@@ -78,7 +79,7 @@ const SECRET_SHAPES: RegExp[] = [
   // An HTTP auth header: `Authorization: Bearer …`, `Authorization: Basic …`.
   /\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S{8,}/i,
   // A credential-named HTTP header such as `X-API-Key: …`, `PRIVATE-TOKEN: …` or `X-Client-Secret: …`.
-  /\b(?:proxy-authorization|authorization|x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?![a-z0-9])|private[-_]?token|access[-_]?token|auth[-_]?token|api[-_]?key|client[-_]?secret|secret[-_]?key|private[-_]?key)\s*:\s*\S{8,}/i,
+  /\b(?:proxy-authorization|authorization|x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?![a-z0-9])|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key)\s*:\s*\S{8,}/i,
   // A URL with a password in it: `postgres://user:pass@host/db`, `https://key:secret@…`.
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]{4,}@/i,
   // A connection-string account key (`AccountKey=…`), and the Slack/Discord webhook URLs.
