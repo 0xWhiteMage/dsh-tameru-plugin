@@ -73,7 +73,7 @@ function objectKeyBefore(text: string, index: number): boolean {
 /** Whether ``index`` is a key inside an unmatched object rather than comma-delimited prose. */
 /** Whether a whole JavaScript comment only gives a policy status rather than a credential value. */
 function credentialPolicyStatus(comment: string): boolean {
-  return /^\s*(?:[a-z0-9]+[-_])?(?:password|passwd|passphrase|secret|token|key)\s*[:=]\s*(?:optional|required)\s*[.,;!?]*\s*$/i.test(comment)
+  return /^\s*[A-Za-z0-9_-]*(?:password|passwd|passphrase|secret|token|key)\s*[:=]\s*(?:optional|required)\s*[.,;!?]*\s*$/i.test(comment)
 }
 
 function objectKeyInObject(text: string, index: number): boolean {
@@ -543,7 +543,8 @@ export function refusal(text: string): string | undefined {
   const chars = codePointLength(text)
   if (chars > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${chars}).`
   const independentCredential = SECRET_SHAPES.some(shape => shape.test(text))
-  const assignmentCredential = credentialAssignment(text) || objectCredentialExpression(text) || passphraseAssignment(text) || multiwordPassphraseAssignment(text) || credentialHeader(text)
+  const uncommentedText = withoutJavaScriptComments(text)
+  const assignmentCredential = credentialAssignment(uncommentedText) || objectCredentialExpression(text) || passphraseAssignment(uncommentedText) || multiwordPassphraseAssignment(uncommentedText) || credentialHeader(uncommentedText) || commentCredentialMaterial(text)
   if (independentCredential || (!exactPasswordLengthPolicy(text) && assignmentCredential)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
   return undefined
 }
