@@ -140,6 +140,8 @@ test('bare credential header labels are value-aware: literals refuse, references
     'Signing-Key: required for release builds',
     'signing_key: process.env.RELEASE_SIGNING_KEY',
     'PRIVATE-TOKEN: required for all routes',
+    'X-API-Key: required for all API routes',
+    "curl -H 'X-Private-Key: required for release builds' https://example.com",
     'access_key: $DEPLOY_KEY',
     'session-key: ${SESSION_KEY}',
     "curl -H 'X-Access-Key: ${RELEASE_SIGNING_KEY}' https://example.com",
