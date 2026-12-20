@@ -118,7 +118,7 @@ function referenceWithTrailingCommentTrivia(value: string): boolean {
   const prefix = value.slice(0, markerStart)
   if (!scanned.stripped.startsWith(prefix)) return false
   const reference = prefix.trim()
-  if (!completeEnvironmentReference(reference) && !completePropertyReference(reference)) return false
+  if (!completeEnvironmentReference(reference)) return false
   if (scanned.comments.some(comment => /(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,}|[a-z]{16,}/.test(comment))) return false
   return /^[\s)\]}.,;!?'"`]*$/.test(scanned.stripped.slice(prefix.length))
 }
@@ -132,7 +132,7 @@ function credentialAssignment(text: string): boolean {
     const value = credentialAssignmentValue(match[0])
     const start = match.index ?? 0
     if (credentialPolicyValue(value) && inJavaScriptComment(text, start)) continue
-    if (completeEnvironmentReference(value) || completePropertyReference(value)) continue
+    if (completeEnvironmentReference(value)) continue
     const separator = match[0].search(/[:=]/)
     let valueOffset = separator + 1
     while (/\s/.test(match[0][valueOffset] ?? '')) valueOffset++
