@@ -152,6 +152,8 @@ test('bare credential header labels are value-aware: literals refuse, references
     'signing_key: hunter22secret',
     "curl -H 'X-Access-Key: abcdefgh' https://example.com",
     "curl -H 'PRIVATE-TOKEN: abcdefgh' https://example.com",
+    "curl -H 'X-Functions-Key: hunter22secret' https://example.com",
+    "curl -H 'Ocp-Apim-Subscription-Key: hunter22secret' https://example.com",
     'Signing-Key: hunter22secret',
     'PRIVATE-TOKEN: hunter22secret',
     'api_key: "hunter22secret"',
