@@ -149,6 +149,7 @@ test('bare credential header labels are value-aware: literals refuse, references
     'Signing-Key: required for release builds',
     'Signing-Key: required. Rotate it every 90 days.',
     'signing_key: process.env.RELEASE_SIGNING_KEY',
+    'privateKey: process.env.PRIVATE_KEY',
     'PRIVATE-TOKEN: required for all routes',
     'X-API-Key: required for all API routes',
     "curl -H 'X-Private-Key: required for release builds' https://example.com",
@@ -162,6 +163,8 @@ test('bare credential header labels are value-aware: literals refuse, references
   ]) assert.equal(refusal(fine), undefined, fine)
   for (const secret of [
     'signing_key: hunter22secret',
+    'privateKey: abcdefghijklmnop',
+    "Use {accessKey: 'abcdefghijklmnop'}",
     "curl -H 'X-Access-Key: abcdefgh' https://example.com",
     'curl -H X-API-Key:abcdefgh https://api.example.com',
     'curl -H X-Signing-Key:abcdefgh https://api.example.com',

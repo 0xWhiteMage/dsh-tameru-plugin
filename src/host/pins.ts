@@ -70,7 +70,7 @@ function credentialAssignment(text: string): boolean {
 // A credential-header label (`X-API-Key:`, `PRIVATE-TOKEN:`, `signing_key:`) names a header, not a value. Key-only forms use `=`
 // in the assignment shape; their colon form is classified here. The value decides: environment references and policy prose stay
 // pinnable, while credential-looking material or a complete bare value refuses.
-const CREDENTIAL_HEADER = /\b(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key|functions[-_]key|subscription[-_]key)\s*:\s*(\S{8,})/gi
+const CREDENTIAL_HEADER = /\b(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]?key|access[-_]?key|auth[-_]?key|session[-_]?key|signing[-_]?key|encryption[-_]?key|functions[-_]?key|subscription[-_]?key)\s*:\s*(\S{8,})/gi
 
 function credentialHeader(text: string): boolean {
   for (const match of text.matchAll(CREDENTIAL_HEADER)) {
