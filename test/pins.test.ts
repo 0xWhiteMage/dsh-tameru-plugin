@@ -152,6 +152,8 @@ test('environment-variable references pass the credential screen, literals still
     'token=abc.defgh/* from deployment */',
     'password: $DB_PASSWORD // hunter22',
     'password: $DB_PASSWORD // password',
+    'password: $DB_PASSWORD // abc.defgh',
+    'password: $DB_PASSWORD // abc_def12',
     'token=process.env.API_TOKEN/* from deployment */ abcdefghijklmnop',
   ]) assert.ok(refusal(secret), secret)
 })

@@ -121,7 +121,7 @@ function referenceWithTrailingCommentTrivia(value: string): boolean {
   if (!completeEnvironmentReference(reference)) return false
   if (scanned.comments.some(comment => {
     const compact = comment.trim().replace(/[.,;!?]+$/, '')
-    return /(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{8,}|[a-z]{16,}/.test(comment) || (!credentialPolicyValue(compact) && /^[A-Za-z]{8,}$/.test(compact))
+    return /(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{8,}|[a-z]{16,}|(?=[^\s]*[0-9_./+=-])[^\s]{8,}/.test(comment) || (!credentialPolicyValue(compact) && /^[A-Za-z]{8,}$/.test(compact))
   })) return false
   return /^[\s)\]}.,;!?'"`]*$/.test(scanned.stripped.slice(prefix.length))
 }
