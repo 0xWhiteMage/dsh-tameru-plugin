@@ -50,6 +50,8 @@ test('commands carrying credentials are redacted before they are bounded', () =>
     ['private-token-header', "curl -H 'PRIVATE-TOKEN: hunter22secret' https://example.com"],
     ['client-secret-header', "curl -H 'X-Client-Secret: hunter22secret' https://example.com"],
     ['access-key-header', "curl -H 'X-Access-Key: hunter22secret' https://example.com"],
+    ['functions-key-header', "curl -H 'X-Functions-Key: hunter22secret' https://example.com"],
+    ['subscription-key-header', "curl -H 'Ocp-Apim-Subscription-Key: hunter22secret' https://example.com"],
     ['generic-password-flag', 'helm repo add --username user --password hunter22 repo https://example.com'],
     ['prefixed-token-flag', 'ci publish --access-token hunter22'],
     ['windows', 'C\\\\Tools\\\\sshpass.exe -p hunter22 ssh host'],
