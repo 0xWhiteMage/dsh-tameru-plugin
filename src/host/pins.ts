@@ -71,7 +71,7 @@ function objectKeyBefore(text: string, index: number): boolean {
 
 /** Whether the value is a complete property reference in object position rather than an expression that continues with an operator. */
 function objectPropertyReference(text: string, index: number, end: number, value: string): boolean {
-  return objectKeyBefore(text, index) && completePropertyReference(value) && !/^\s*(?:\+|\|\||&&|\?)/.test(text.slice(end))
+  return objectKeyBefore(text, index) && completePropertyReference(value) && !/^\s*(?:\+|-|\*|\/|%|\||&|\?|=|<|>|\b(?:instanceof|in|as|satisfies)\b)/.test(text.slice(end))
 }
 
 function credentialAssignmentValue(matched: string): string {
