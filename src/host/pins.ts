@@ -49,7 +49,11 @@ const ENVIRONMENT_REFERENCE = /^(?:process\.env(?:\.[A-Za-z_$][\w$]*|\[(?:"[A-Za
 function completeEnvironmentReference(value: string): boolean {
   if (value.startsWith('"') || value.startsWith("'") || value.startsWith('`')) return false
   const match = ENVIRONMENT_REFERENCE.exec(value)
-  return match !== null && /^[)\]}.,;!?\'"`]*$/.test(value.slice(match[0].length))
+  if (match === null) return false
+  const rest = value.slice(match[0].length)
+  // A bare `$NAME` does not expand inside single quotes, so a shell-closed one can be the literal password rather than a reference.
+  if (match[0].startsWith('$') && !match[0].startsWith('${') && rest.startsWith("'")) return false
+  return /^[)\]}.,;!?\'"`]*$/.test(rest)
 }
 
 function credentialAssignmentValue(matched: string): string {
