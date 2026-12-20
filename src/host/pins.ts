@@ -75,6 +75,8 @@ function objectKeyInObject(text: string, index: number): boolean {
   const delimiter = /([{,])(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*)?["'`]?[A-Za-z0-9_-]*$/.exec(before)
   if (delimiter === null) return false
   const at = delimiter.index
+  const gap = before.slice(at + 1)
+  if (gap.includes('//') || gap.lastIndexOf('/*') > gap.lastIndexOf('*/')) return false
   return before[at] === '{' || insideObject(text, at)
 }
 
@@ -259,6 +261,14 @@ function afterJavaScriptTrivia(text: string, start: number): number {
   }
 }
 
+/** Whether a JavaScript comment itself carries credential-shaped material the pin would still copy to the model. */
+function commentCredentialMaterial(text: string): boolean {
+  for (const match of text.matchAll(/\/\*[\s\S]*?(?:\*\/|$)|(?<!:)\/\/[^\n]*(?:\n|$)/g)) {
+    if (/(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,}|[A-Za-z0-9]{16,}/.test(match[0]) || credentialAssignment(match[0]) || credentialHeader(match[0])) return true
+  }
+  return false
+}
+
 function objectCredentialExpression(text: string): boolean {
   for (const match of text.matchAll(OBJECT_CREDENTIAL_KEY)) {
     const delimiter = match.index ?? 0
@@ -268,11 +278,13 @@ function objectCredentialExpression(text: string): boolean {
       const name = afterJavaScriptTrivia(match[0], bracket + 1)
       if (!"\"'`".includes(match[0][name] ?? '')) continue
     }
-    const key = match[0].replace(/^[{,]\s*(?:\[\s*)?["'`]?/, '').replace(/["'`]?(?:\s*\])?\s*[:=]\s*$/, '')
+    const key = withoutJavaScriptComments(match[0]).replace(/^[{,]\s*(?:\[\s*)?["'`]?/, '').replace(/["'`]?(?:\s*\])?\s*[:=]\s*$/, '')
     if (/^(?:[a-z0-9]+[-_])*public[-_](?:signing|verification|verify)[-_]?key$/i.test(key)) continue
     const start = delimiter + match[0].length
     const end = objectExpressionEnd(text, start)
-    const expression = withoutJavaScriptComments(text.slice(start, end)).trim()
+    const rawExpression = text.slice(start, end)
+    if (commentCredentialMaterial(rawExpression)) return true
+    const expression = withoutJavaScriptComments(rawExpression).trim()
     if (expression === '') continue
     if (completeEnvironmentReference(expression) || completePropertyReference(expression)) {
       const afterObject = text[end] === '}' ? text[end + 1] : undefined
