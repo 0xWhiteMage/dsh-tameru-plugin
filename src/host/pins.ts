@@ -69,17 +69,6 @@ function objectKeyBefore(text: string, index: number): boolean {
   return /[{,]\s*["']?$/.test(text.slice(0, index))
 }
 
-/** Whether the value is a complete property reference in object position rather than an expression that continues with an operator. */
-function objectPropertyReference(text: string, index: number, end: number, value: string): boolean {
-  if (!objectKeyBefore(text, index) || !completePropertyReference(value)) return false
-  const reference = PROPERTY_REFERENCE.exec(value)
-  if (reference !== null && value.slice(reference[0].length).includes('}')) return true
-  const after = text.slice(end)
-  const objectEnd = after.search(/[},]/)
-  const continuation = objectEnd === -1 ? after : after.slice(0, objectEnd)
-  return !/^\s*(?:\+|-|\*|\/|%|\||&|\^|\?|=|<|>|!|\b(?:instanceof|in|as|satisfies)\b)/.test(continuation)
-}
-
 function credentialAssignmentValue(matched: string): string {
   return matched.slice(matched.search(/[:=]/) + 1).trimStart()
 }
@@ -89,7 +78,7 @@ function credentialAssignment(text: string): boolean {
     const value = credentialAssignmentValue(match[0])
     if (completeEnvironmentReference(value)) continue
     const start = match.index ?? 0
-    if (objectPropertyReference(text, start, start + match[0].length, value)) continue
+    if (objectKeyBefore(text, start)) continue
     return true
   }
   return false
@@ -98,7 +87,7 @@ function credentialAssignment(text: string): boolean {
 // A credential-named key in object position can carry its literal behind fallback syntax the assignment shape never
 // reaches (`{clientSecret: null ?? '…'}`, `{clientSecret: cond ? '…' : fallback}`). The whole value expression up to
 // the object boundary decides: a complete environment or property reference stays pinnable, anything else refuses.
-const OBJECT_CREDENTIAL_KEY = /[{,]\s*["']?(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:private|access|auth|session|signing|encryption|functions|subscription)[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token)|password|passwd|passphrase|secret|token)["']?\s*[:=]\s*/gi
+const OBJECT_CREDENTIAL_KEY = /[{,]\s*(?:\[\s*)?["']?(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:private|access|auth|session|signing|encryption|functions|subscription)[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token)|password|passwd|passphrase|secret|token)["']?(?:\s*\])?\s*[:=]\s*/gi
 
 /** Index where the object-value expression starting at `start` ends: the next top-level `,` or the object's `}`. */
 function objectExpressionEnd(text: string, start: number): number {
@@ -130,9 +119,13 @@ function objectExpressionEnd(text: string, start: number): number {
 function objectCredentialExpression(text: string): boolean {
   for (const match of text.matchAll(OBJECT_CREDENTIAL_KEY)) {
     const start = (match.index ?? 0) + match[0].length
-    const expression = text.slice(start, objectExpressionEnd(text, start)).trim()
+    const end = objectExpressionEnd(text, start)
+    const expression = text.slice(start, end).replace(/\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*/g, ' ').trim()
     if (expression === '') continue
-    if (completeEnvironmentReference(expression) || completePropertyReference(expression)) continue
+    if (completeEnvironmentReference(expression) || completePropertyReference(expression)) {
+      const afterObject = text[end] === '}' ? text[end + 1] : undefined
+      if (afterObject === undefined || /[\s.,;!?)\]}'"`]/.test(afterObject)) continue
+    }
     return true
   }
   return false
@@ -156,7 +149,7 @@ function credentialHeader(text: string): boolean {
     const valueStart = (match.index ?? 0) + match[0].length - raw.length
     // Inside an object literal a property-access value is a configuration reference, not the key text; a bare word stays ambiguous.
     const start = match.index ?? 0
-    if (objectPropertyReference(text, start, start + match[0].length, raw)) continue
+    if (objectKeyBefore(text, start)) continue
     if (text[valueStart - 1] === ':') return true
     const capitals = (value.match(/[A-Z]/g) || []).length
     if (/[0-9]|[^A-Za-z0-9]/.test(value) || capitals >= 2) return true
