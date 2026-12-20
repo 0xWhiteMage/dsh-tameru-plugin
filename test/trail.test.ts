@@ -52,7 +52,6 @@ test('commands carrying credentials are redacted before they are bounded', () =>
     ['access-key-header', "curl -H 'X-Access-Key: hunter22secret' https://example.com"],
     ['functions-key-header', "curl -H 'X-Functions-Key: hunter22secret' https://example.com"],
     ['subscription-key-header', "curl -H 'Ocp-Apim-Subscription-Key: hunter22secret' https://example.com"],
-    ['compact-api-key-header', "curl -H 'X-API-Key:hunter22secret' https://example.com"],
     ['generic-password-flag', 'helm repo add --username user --password hunter22 repo https://example.com'],
     ['prefixed-token-flag', 'ci publish --access-token hunter22'],
     ['windows', 'C\\\\Tools\\\\sshpass.exe -p hunter22 ssh host'],
@@ -81,10 +80,6 @@ test('commands carrying credentials are redacted before they are bounded', () =>
   noteMessage(trail, result('idempotency'), calls)
   noteMessage(trail, call('cachekey', "curl -H 'X-Cache-Key: shard-7' https://example.com"), calls)
   noteMessage(trail, result('cachekey'), calls)
-  noteMessage(trail, call('emptykeysearch', 'grep -R \"Ocp-Apim-Subscription-Key:\" docs/'), calls)
-  noteMessage(trail, result('emptykeysearch'), calls)
-  noteMessage(trail, call('emptykeyheader', "curl -H 'Ocp-Apim-Subscription-Key:' https://example.com"), calls)
-  noteMessage(trail, result('emptykeyheader'), calls)
   noteMessage(trail, call('passphraseadvice', 'echo Generate a passphrase: preferably six random words'), calls)
   noteMessage(trail, result('passphraseadvice'), calls)
   markFailures(trail)
@@ -99,9 +94,32 @@ test('commands carrying credentials are redacted before they are bounded', () =>
   assert.match(note, /X-Token-Limit: 4096/, 'a prefixed token limit header remains visible')
   assert.match(note, /X-Idempotency-Key: request-123/, 'an idempotency key header remains visible')
   assert.match(note, /X-Cache-Key: shard-7/, 'a cache key header remains visible')
-  assert.match(note, /grep -R \"Ocp-Apim-Subscription-Key:\" docs\//, 'a search for the header name remains visible')
-  assert.match(note, /Ocp-Apim-Subscription-Key:' https/, 'an empty header remains visible')
   assert.match(note, /Generate a passphrase: preferably six random words/, 'passphrase advice outside a credential header remains visible')
+})
+
+test('credential headers follow shell word boundaries', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  const call = (id: string, command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name: 'bash', arguments: JSON.stringify({ command }) }] })
+  const result = (id: string) => ({ role: 'tool', toolCallId: id, source: { kind: 'tool', name: 'bash' }, content: [{ type: 'text', text: 'ok' }] })
+  for (const [id, command] of [
+    ['compact', "curl -H 'X-API-Key:hunter22secret' https://example.com"],
+    ['split', "curl -H 'X-API-Key:'hunter22secret https://example.com"],
+    ['spaced', "curl -H 'X-API-Key: hunter22secret' https://example.com"],
+    ['quoted-search', 'grep -R \"Ocp-Apim-Subscription-Key:\" docs/'],
+    ['unquoted-search', 'grep -R Ocp-Apim-Subscription-Key: docs/'],
+    ['empty', "curl -H 'Ocp-Apim-Subscription-Key:' https://example.com"],
+  ] as const) {
+    noteMessage(trail, call(id, command), calls)
+    noteMessage(trail, result(id), calls)
+  }
+  markFailures(trail)
+  const note = renderTrail(trail)
+  assert.ok(!note.includes('hunter22secret'))
+  assert.equal((note.match(/\[redacted\]/g) ?? []).length, 3)
+  assert.match(note, /grep -R \"Ocp-Apim-Subscription-Key:\" docs\//)
+  assert.match(note, /grep -R Ocp-Apim-Subscription-Key: docs\//)
+  assert.match(note, /Ocp-Apim-Subscription-Key:' https/)
 })
 
 

@@ -39,9 +39,44 @@ function credentialShapeIn(line: string): boolean {
   return GENERIC_CREDENTIAL_FLAG.test(line) || CREDENTIAL_ASSIGNMENT.test(line) || URL_PASSWORD.test(line)
 }
 
+/** Approximate POSIX shell words: quotes concatenate into one word and are removed; whitespace and command separators split. */
+function shellWords(text: string): string[] {
+  const words: string[] = []
+  let word = ''
+  let quote: string | undefined
+  let escaped = false
+  for (const char of text) {
+    if (escaped) {
+      word += char
+      escaped = false
+    } else if (quote === "'") {
+      if (char === "'") quote = undefined
+      else word += char
+    } else if (quote === '"') {
+      if (char === '"') quote = undefined
+      else if (char === '\\') escaped = true
+      else word += char
+    } else if (char === "'" || char === '"') {
+      quote = char
+    } else if (char === '\\') {
+      escaped = true
+    } else if (/\s/.test(char) || ';|&<>()'.includes(char)) {
+      if (word.length > 0) {
+        words.push(word)
+        word = ''
+      }
+    } else {
+      word += char
+    }
+  }
+  if (escaped) word += '\\'
+  if (word.length > 0) words.push(word)
+  return words
+}
+
 function credentialInCommand(text: string): boolean {
   const visible = withoutHidden(text).replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, ' ').replace(/\s+/g, ' ').slice(0, PASSWORD_SCAN_CHARS)
-  if (CREDENTIAL_HEADER.test(visible) || CREDENTIAL_HEADER.test(visible.replace(/\\/g, '/'))) return true
+  if (shellWords(visible).some(word => CREDENTIAL_HEADER.test(word))) return true
   const line = visible.replace(/["']/g, '')
   // Windows paths need separators preserved; shell escaping needs them dropped (`sshpas\s` is still `sshpass`).
   return credentialShapeIn(line.replace(/\\/g, '/')) || credentialShapeIn(line.replace(/\\/g, ''))
