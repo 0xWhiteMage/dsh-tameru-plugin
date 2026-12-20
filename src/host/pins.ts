@@ -44,7 +44,7 @@ export interface PinStore {
 const CREDENTIAL_ASSIGNMENT_SHAPE = /(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)["']?\s*[:=]\s*(?!\d+\s*-?\s*(?:characters|character|chars|char)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:private|access|auth|session|signing|encryption|functions|subscription)[_-]?key(?=\s*=)|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token))["']?\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$))))/gi
 
 const ENVIRONMENT_REFERENCE = /^(?:process\.env(?:\.[A-Za-z_$][\w$]*|\[(?:"[A-Za-z_$][\w$]*"|'[A-Za-z_$][\w$]*')\])|\$\{[A-Za-z_$][\w$]*\}|\$[A-Za-z_]\w*)/
-const PROPERTY_REFERENCE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\])+/
+const PROPERTY_REFERENCE = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*|\[(?:\d+|[A-Za-z_$][\w$]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\]|\?\.\[(?:\d+|[A-Za-z_$][\w$]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\])+/
 
 /** Whether a whole unquoted assignment value only names an environment variable, ignoring closing syntax and sentence punctuation after it. */
 function completeEnvironmentReference(value: string): boolean {
