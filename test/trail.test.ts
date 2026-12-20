@@ -106,6 +106,10 @@ test('credential headers follow shell word boundaries', () => {
     ['compact', "curl -H 'X-API-Key:hunter22secret' https://example.com"],
     ['split', "curl -H 'X-API-Key:'hunter22secret https://example.com"],
     ['spaced', "curl -H 'X-API-Key: hunter22secret' https://example.com"],
+    ['escaped-data-quote', 'curl -H "X-API-Key: \\"synthetic-key\\"" https://api.example.com'],
+    ['single-data-quote', 'curl -H "X-API-Key: \'synthetic-key\'" https://api.example.com'],
+    ['empty-double-data-quote', 'curl -H "X-API-Key: \\"\\"" https://api.example.com'],
+    ['empty-single-data-quote', 'curl -H "X-API-Key: \'\'" https://api.example.com'],
     ['quoted-search', 'grep -R \"Ocp-Apim-Subscription-Key:\" docs/'],
     ['unquoted-search', 'grep -R Ocp-Apim-Subscription-Key: docs/'],
     ['empty', "curl -H 'Ocp-Apim-Subscription-Key:' https://example.com"],
@@ -116,7 +120,10 @@ test('credential headers follow shell word boundaries', () => {
   markFailures(trail)
   const note = renderTrail(trail)
   assert.ok(!note.includes('hunter22secret'))
-  assert.equal((note.match(/\[redacted\]/g) ?? []).length, 3)
+  assert.ok(!note.includes('synthetic-key'))
+  assert.equal((note.match(/\[redacted\]/g) ?? []).length, 5)
+  assert.match(note, /X-API-Key: \\"\\"/, 'an empty double-quoted header stays visible')
+  assert.match(note, /X-API-Key: ''/, 'an empty single-quoted header stays visible')
   assert.match(note, /grep -R \"Ocp-Apim-Subscription-Key:\" docs\//)
   assert.match(note, /grep -R Ocp-Apim-Subscription-Key: docs\//)
   assert.match(note, /Ocp-Apim-Subscription-Key:' https/)
