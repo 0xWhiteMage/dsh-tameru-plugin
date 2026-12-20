@@ -72,7 +72,7 @@ function objectKeyBefore(text: string, index: number): boolean {
 /** Whether ``index`` is a key inside an unmatched object rather than comma-delimited prose. */
 function objectKeyInObject(text: string, index: number): boolean {
   const before = text.slice(0, index)
-  const delimiter = /([{,])(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[\s*)?["'`]?[A-Za-z0-9_-]*$/.exec(before)
+  const delimiter = /([{,])(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*)?["'`]?[A-Za-z0-9_-]*$/.exec(before)
   if (delimiter === null) return false
   const at = delimiter.index
   return before[at] === '{' || insideObject(text, at)
@@ -96,7 +96,7 @@ function credentialAssignment(text: string): boolean {
 // A credential-named key in object position can carry its literal behind fallback syntax the assignment shape never
 // reaches (`{clientSecret: null ?? '…'}`, `{clientSecret: cond ? '…' : fallback}`). The whole value expression up to
 // the object boundary decides: a complete environment or property reference stays pinnable, anything else refuses.
-const OBJECT_CREDENTIAL_KEY = /[{,](?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[\s*)?["'`]?(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)|proxy-authorization|authorization|(?:[a-z0-9]+[-_])+(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:[a-z0-9]+[-_])*(?:private|access|auth|api|session|signing|encryption|functions|subscription)[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token)|password|passwd|passphrase|secret|token)["'`]?(?:\s*\])?(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*[:=]\s*/gi
+const OBJECT_CREDENTIAL_KEY = /[{,](?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*)?["'`]?(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)|proxy-authorization|authorization|(?:[a-z0-9]+[-_])+(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:[a-z0-9]+[-_])*(?:private|access|auth|api|session|signing|encryption|functions|subscription)[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token)|password|passwd|passphrase|secret|token)["'`]?(?:(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*\])?(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*[:=]\s*/gi
 
 /** Index where the object-value expression starting at `start` ends: the next top-level `,` or the object's `}`. */
 function objectExpressionEnd(text: string, start: number): number {
@@ -242,11 +242,32 @@ function withoutJavaScriptComments(text: string): string {
   return result
 }
 
+/** First index after whitespace and JavaScript comments in a key prefix. */
+function afterJavaScriptTrivia(text: string, start: number): number {
+  let index = start
+  for (;;) {
+    while (index < text.length && /\s/.test(text[index])) index++
+    if (text.startsWith('/*', index)) {
+      const end = text.indexOf('*/', index + 2)
+      index = end === -1 ? text.length : end + 2
+    } else if (text.startsWith('//', index)) {
+      const end = text.indexOf('\n', index + 2)
+      index = end === -1 ? text.length : end + 1
+    } else {
+      return index
+    }
+  }
+}
+
 function objectCredentialExpression(text: string): boolean {
   for (const match of text.matchAll(OBJECT_CREDENTIAL_KEY)) {
     const delimiter = match.index ?? 0
     if (text[delimiter] !== '{' && !insideObject(text, delimiter)) continue
-    if (/^[{,]\s*\[\s*(?!["'`])/.test(match[0])) continue
+    const bracket = afterJavaScriptTrivia(match[0], 1)
+    if (match[0][bracket] === '[') {
+      const name = afterJavaScriptTrivia(match[0], bracket + 1)
+      if (!"\"'`".includes(match[0][name] ?? '')) continue
+    }
     const key = match[0].replace(/^[{,]\s*(?:\[\s*)?["'`]?/, '').replace(/["'`]?(?:\s*\])?\s*[:=]\s*$/, '')
     if (/^(?:[a-z0-9]+[-_])*public[-_](?:signing|verification|verify)[-_]?key$/i.test(key)) continue
     const start = delimiter + match[0].length

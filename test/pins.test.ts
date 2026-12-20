@@ -205,6 +205,8 @@ test('bare credential header labels are value-aware: literals refuse, references
     "{clientSecret: undefined ?? 'abcdefghijklmnop'}",
     "{clientSecret: useProd ? 'abcdefghijklmnop' : undefined}",
     "{['clientSecret']: null ?? 'abcdefghijklmnop'}",
+    "{['clientSecret' /* c */]: null ?? 'abcdefghijklmnop'}",
+    "{[/* c */ 'clientSecret']: null ?? 'abcdefghijklmnop'}",
     "{x: /}/, clientSecret: null ?? 'abcdefghijklmnop'}",
     "{clientSecret: localConfig.clientSecret /* , */ ?? 'abcdefghijklmnop'}",
     "{'X-API-Key': null ?? 'abcdefghijklmnop'}",
