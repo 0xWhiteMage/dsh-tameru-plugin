@@ -46,6 +46,10 @@ test('commands carrying credentials are redacted before they are bounded', () =>
     ['credential-assignment', 'export DB_PASSWORD=hunter22 && npm start'],
     ['suffixed-credential-assignment', 'AWS_SECRET_ACCESS_KEY=hunter22 aws s3 ls'],
     ['authorization-header', "curl -H 'Authorization: Bearer hunter22abcdef' https://example.com"],
+    ['api-key-header', "curl -H 'X-API-Key: hunter22secret' https://example.com"],
+    ['private-token-header', "curl -H 'PRIVATE-TOKEN: hunter22secret' https://example.com"],
+    ['client-secret-header', "curl -H 'X-Client-Secret: hunter22secret' https://example.com"],
+    ['access-key-header', "curl -H 'X-Access-Key: hunter22secret' https://example.com"],
     ['generic-password-flag', 'helm repo add --username user --password hunter22 repo https://example.com'],
     ['prefixed-token-flag', 'ci publish --access-token hunter22'],
     ['windows', 'C\\\\Tools\\\\sshpass.exe -p hunter22 ssh host'],
@@ -64,6 +68,14 @@ test('commands carrying credentials are redacted before they are bounded', () =>
   noteMessage(trail, result('tokenlimit'), calls)
   noteMessage(trail, call('urluser', 'git clone https://user@example.com/repo.git'), calls)
   noteMessage(trail, result('urluser'), calls)
+  noteMessage(trail, call('requestid', "curl -H 'X-Request-Id: tracevalue' https://example.com"), calls)
+  noteMessage(trail, result('requestid'), calls)
+  noteMessage(trail, call('maxtokens', "curl -H 'Max-Tokens: 4096' https://example.com"), calls)
+  noteMessage(trail, result('maxtokens'), calls)
+  noteMessage(trail, call('xtokenlimit', "curl -H 'X-Token-Limit: 4096' https://example.com"), calls)
+  noteMessage(trail, result('xtokenlimit'), calls)
+  noteMessage(trail, call('passphraseadvice', 'echo Generate a passphrase: preferably six random words'), calls)
+  noteMessage(trail, result('passphraseadvice'), calls)
   markFailures(trail)
   const note = renderTrail(trail)
   for (const secret of ['hunter22', 'correcthorse', 'mypass12']) assert.ok(!note.includes(secret), `${secret} must not reach the Artifact Trail`)
@@ -71,6 +83,10 @@ test('commands carrying credentials are redacted before they are bounded', () =>
   assert.match(note, /npm test -- -print/, 'ordinary look-alike flags remain visible')
   assert.match(note, /--token-limit 100/, 'an option merely sharing a credential prefix remains visible')
   assert.match(note, /https:\/\/user@example\.com\/repo\.git/, 'a URL without a password remains visible')
+  assert.match(note, /X-Request-Id: tracevalue/, 'a non-credential header remains visible')
+  assert.match(note, /Max-Tokens: 4096/, 'a plural token limit header remains visible')
+  assert.match(note, /X-Token-Limit: 4096/, 'a prefixed token limit header remains visible')
+  assert.match(note, /Generate a passphrase: preferably six random words/, 'passphrase advice outside a credential header remains visible')
 })
 
 
