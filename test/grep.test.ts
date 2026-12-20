@@ -59,6 +59,13 @@ test('riskyPattern refuses a run of wide bounded repeats, which partitions a lin
   for (const fine of ['a{0,10}a{0,10}a{0,10}a{0,10}b', 'a{1,3}b{2,4}c{0,5}d{1,11}', '\\d{1,2}/\\d{1,2}/\\d{4}', 'a{0,}b', 'a{0,10}'.repeat(6) + 'b']) assert.equal(riskyPattern(fine), false, fine)
 })
 
+test('riskyPattern refuses enough independent alternation groups to partition one line inside a single test', () => {
+  // Fifteen independent binary groups measured about 1.2–1.5 seconds on one 600-character scan line;
+  // ten ternary groups measured about 0.8 seconds. None uses a repeated group or optional atom.
+  for (const risky of ['(x|)'.repeat(15) + 'y', '(x|xx)'.repeat(15) + 'y', '(x|x|x)'.repeat(10) + 'y']) assert.equal(riskyPattern(risky), true, risky)
+  for (const fine of ['(foo|bar)', 'step (1|2)\\d* completed', '(foo|bar)(baz|qux)(one|two)(red|blue)']) assert.equal(riskyPattern(fine), false, fine)
+})
+
 test('riskyPattern refuses another variable-width slot beside two open repeats', () => {
   // Measured on one 600-character scan line on this host: `a*a{0,10}a*b` about 2.9 s, `a*a{0,2}a*b` about 0.8 s,
   // and `a*a?a*a?b` about 1.0 s. The clock is checked only between lines, so even one such line overshoots the search budget.
