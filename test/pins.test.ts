@@ -177,6 +177,8 @@ test('bare credential header labels are value-aware: literals refuse, references
     '{clientSecret: process.env.X /* apiToken: required */}',
     'https://example.com/docs/internationalization',
     'set x = 1 // Keep internationalization enabled',
+    '// X-API-Key: required.',
+    '// passphrase: optional.',
     "Use 1/2 then {other: '/x', clientSecret: config.clientSecret}",
     'Use "{...base, clientSecret: config.clientSecret}"',
     'Use "{other, clientSecret: config.clientSecret}"',

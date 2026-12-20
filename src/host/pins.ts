@@ -100,6 +100,11 @@ function objectKeyInObject(text: string, index: number): boolean {
   return before[at] === '{' || insideObject(text, at)
 }
 
+/** Whether a bare value is only a policy status word. */
+function credentialPolicyValue(value: string): boolean {
+  return /^(?:optional|required)$/i.test(value.replace(/[.,;!?]+$/, ''))
+}
+
 function credentialAssignmentValue(matched: string): string {
   return matched.slice(matched.search(/[:=]/) + 1).trimStart()
 }
@@ -108,7 +113,7 @@ function credentialAssignment(text: string): boolean {
   for (const match of text.matchAll(CREDENTIAL_ASSIGNMENT_SHAPE)) {
     const value = credentialAssignmentValue(match[0])
     const start = match.index ?? 0
-    if (/^(?:optional|required)$/i.test(value.replace(/[.,;!?]+$/, '')) && inJavaScriptComment(text, start)) continue
+    if (credentialPolicyValue(value) && inJavaScriptComment(text, start)) continue
     if (completeEnvironmentReference(value)) continue
     if (objectKeyInObject(text, start)) continue
     return true
@@ -460,6 +465,7 @@ function credentialHeader(text: string): boolean {
     const valueStart = (match.index ?? 0) + match[0].length - raw.length
     // Inside an object literal a property-access value is a configuration reference, not the key text; a bare word stays ambiguous.
     const start = match.index ?? 0
+    if (credentialPolicyValue(value) && inJavaScriptComment(text, start)) continue
     if (objectKeyInObject(text, start)) continue
     if (text[valueStart - 1] === ':') return true
     const capitals = (value.match(/[A-Z]/g) || []).length
@@ -532,6 +538,7 @@ function passphraseAssignment(text: string): boolean {
   for (const match of text.matchAll(PASSPHRASE_ASSIGNMENT)) {
     const raw = match[1]
     if (completeEnvironmentReference(raw)) continue
+    if (credentialPolicyValue(raw) && inJavaScriptComment(text, match.index ?? 0)) continue
     const quoted = raw.startsWith('"') || raw.startsWith("'")
     const value = quoted ? raw.slice(1, -1) : raw
     // Where the value ends in the original text: a quoted value always ends at its quote; an unquoted one must be followed only by the end
