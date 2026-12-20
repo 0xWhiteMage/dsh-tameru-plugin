@@ -338,7 +338,10 @@ function javascriptCommentMarker(text: string, index: number): boolean {
   }
   if (index === 0) return true
   const before = text[index - 1]
-  return /\s/.test(before) || '([{=,:;!&|?+-*%^~<>"\'`'.includes(before)
+  if (/\s/.test(before) || '([{=,:;!&|?+-*%^~<>"\'`'.includes(before)) return true
+  if (!/[A-Za-z0-9_\]]/.test(before)) return false
+  if (text[index + 1] === '/') return true
+  return text[index + 2] !== '/' && text.indexOf('*/', index + 2) !== -1
 }
 
 /** Scan JavaScript comments without cutting comment markers inside a string. */
