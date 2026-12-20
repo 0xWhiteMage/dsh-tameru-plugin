@@ -151,6 +151,7 @@ test('bare credential header labels are value-aware: literals refuse, references
     'When the input contains "{", Signing-Key: required for all artifacts.',
     "It isn't '{', Signing-Key: required for all artifacts.",
     'The pattern `{"a":1}` is quoted, Signing-Key: required for all artifacts.',
+    'Note "Expected {, token: missing", Signing-Key: required for all artifacts.',
     'For release builds, signing_key: required for all artifacts.',
     'Signing-Key: required. Rotate it every 90 days.',
     'signing_key: process.env.RELEASE_SIGNING_KEY',

@@ -230,6 +230,7 @@ function insideObjectFrom(text: string, start: number, end: number): boolean {
 function quotedCommaAfterBrace(text: string, start: number, end: number, quote: string): boolean {
   let escaped = false
   let nestedQuote = false
+  let objectValue = false
   for (let index = start + 1; index <= end && index < text.length; index++) {
     const char = text[index]
     if (escaped) escaped = false
@@ -237,7 +238,8 @@ function quotedCommaAfterBrace(text: string, start: number, end: number, quote: 
     else if (char === quote) {
       if (!nestedQuote && !/[A-Za-z0-9_]/.test(text[index + 1] ?? '')) return false
       nestedQuote = true
-    } else if (char === ',') return true
+    } else if (char === ':' || char === '=') objectValue = true
+    else if (char === ',') return objectValue
   }
   return false
 }
