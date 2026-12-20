@@ -209,10 +209,77 @@ function insideObjectFrom(text: string, start: number, end: number): boolean {
   return depth > 0
 }
 
+/** Indices of `{` before ``end`` that sit in code, not inside a string, comment or regex literal.
+ *
+ * A quote opens only after a non-word character, so prose contractions like `Don't` do not swallow the
+ * object braces that follow them; `'key'`/`"key"` after `=`, `[`, `{`, `,` or whitespace still do.
+ */
+function codeBraceIndexes(text: string, end: number): number[] {
+  const braces: number[] = []
+  let quote = ''
+  let escaped = false
+  let lineComment = false
+  let blockComment = false
+  let url = false
+  for (let index = 0; index < end; index++) {
+    const char = text[index]
+    const next = text[index + 1]
+    if (url) {
+      // `scheme://…` is prose, not a comment: nothing inside it opens a string, comment or object.
+      if (/[\s'"`,;)]/.test(char)) url = false
+      else continue
+    }
+    if (lineComment) {
+      if (char === '\n') lineComment = false
+    } else if (blockComment) {
+      if (char === '*' && next === '/') {
+        blockComment = false
+        index++
+      }
+    } else if (quote !== '') {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = ''
+    } else if (char === '/' && next === '/') {
+      if (index > 0 && text[index - 1] === ':') {
+        url = true
+        index++
+      } else {
+        lineComment = true
+        index++
+      }
+    } else if (char === '/' && next === '*') {
+      blockComment = true
+      index++
+    } else if (char === '/') {
+      let regexEnd = index + 1
+      let regexEscaped = false
+      let characterClass = false
+      while (regexEnd < end && text[regexEnd] !== '\n') {
+        const part = text[regexEnd]
+        if (regexEscaped) regexEscaped = false
+        else if (part === '\\') regexEscaped = true
+        else if (part === '[') characterClass = true
+        else if (part === ']') characterClass = false
+        else if (part === '/' && !characterClass) break
+        regexEnd++
+      }
+      if (regexEnd < end && text[regexEnd] === '/') index = regexEnd
+    } else if ((char === '"' || char === "'" || char === '`')
+        && !(index > 0 && /[A-Za-z0-9_]/.test(text[index - 1]))) {
+      quote = char
+    } else if (char === '{') {
+      braces.push(index)
+    }
+  }
+  return braces
+}
+
 /** Whether a comma or brace at ``end`` is inside an unmatched object brace, ignoring prose before each candidate object. */
 function insideObject(text: string, end: number): boolean {
-  for (let start = end - 1; start >= 0; start--) {
-    if (text[start] === '{' && insideObjectFrom(text, start, end)) return true
+  const braces = codeBraceIndexes(text, end)
+  for (let index = braces.length - 1; index >= 0; index--) {
+    if (insideObjectFrom(text, braces[index], end)) return true
   }
   return false
 }
