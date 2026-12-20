@@ -209,6 +209,22 @@ function insideObjectFrom(text: string, start: number, end: number): boolean {
   return depth > 0
 }
 
+/** Whether quoted text after a brace carries a comma before its closing quote or the delimiter being classified. */
+function quotedCommaAfterBrace(text: string, start: number, end: number, quote: string): boolean {
+  let escaped = false
+  let nestedQuote = false
+  for (let index = start + 1; index <= end && index < text.length; index++) {
+    const char = text[index]
+    if (escaped) escaped = false
+    else if (char === '\\') escaped = true
+    else if (char === quote) {
+      if (!nestedQuote && !/[A-Za-z0-9_]/.test(text[index + 1] ?? '')) return false
+      nestedQuote = true
+    } else if (char === ',') return true
+  }
+  return false
+}
+
 /** Indices of `{` before ``end`` that sit in code, not inside a string, comment or regex literal.
  *
  * A quote opens only after a non-word character, so prose contractions like `Don't` do not swallow the
@@ -240,6 +256,7 @@ function codeBraceIndexes(text: string, end: number): number[] {
       if (escaped) escaped = false
       else if (char === '\\') escaped = true
       else if (char === quote) quote = ''
+      else if (char === '{' && quotedCommaAfterBrace(text, index, end, quote)) braces.push(index)
     } else if (char === '/' && next === '/') {
       if (index > 0 && text[index - 1] === ':') {
         url = true
