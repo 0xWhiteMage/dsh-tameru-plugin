@@ -119,7 +119,10 @@ function referenceWithTrailingCommentTrivia(value: string): boolean {
   if (!scanned.stripped.startsWith(prefix)) return false
   const reference = prefix.trim()
   if (!completeEnvironmentReference(reference)) return false
-  if (scanned.comments.some(comment => /(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,}|[a-z]{16,}/.test(comment))) return false
+  if (scanned.comments.some(comment => {
+    const compact = comment.trim().replace(/[.,;!?]+$/, '')
+    return /(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{8,}|[a-z]{16,}/.test(comment) || /^[A-Za-z]{8,}$/.test(compact)
+  })) return false
   return /^[\s)\]}.,;!?'"`]*$/.test(scanned.stripped.slice(prefix.length))
 }
 
