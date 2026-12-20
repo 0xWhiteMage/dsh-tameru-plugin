@@ -40,8 +40,480 @@ export interface PinStore {
 // service prefix (`DB_PASSWORD`, `AWS_SECRET_KEY`). The value must look like a credential, not like advice: an unquoted value is one word
 // (no spaces) with a digit or a separator, or a single 8+ character word that ENDS the line or is followed by a full stop and then the end —
 // so `password = hunter22` and `passphrase = correcthorsebattery` are refused, while "Generate a passphrase: preferably, use six random
-// words." (prose continues after the comma) passes.
-const CREDENTIAL_ASSIGNMENT_SHAPE = /(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)\s*[:=]\s*(?!\d+\s*-?\s*(?:characters|character|chars|char)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$))))/i
+// words." (prose continues after the comma) passes. A complete unquoted environment-variable reference is not the secret value.
+const CREDENTIAL_ASSIGNMENT_SHAPE = /(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)["']?\s*[:=]\s*(?!\d+\s*-?\s*(?:characters|character|chars|char)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:private|access|auth|session|signing|encryption|functions|subscription)[_-]?key(?=\s*=)|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token))["']?\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$))))/gi
+
+const ENVIRONMENT_REFERENCE = /^(?:process\.env(?:\.[A-Za-z_$][\w$]*|\[(?:"[A-Za-z_$][\w$]*"|'[A-Za-z_$][\w$]*')\])|\$\{[A-Za-z_$][\w$]*\}|\$[A-Za-z_]\w*)/
+const SCHEME_RELATIVE_LINK = /^\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}(?:[/?#\s]|$)/
+const PROPERTY_REFERENCE = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*|\[(?:\d+|[A-Za-z_$][\w$]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\]|\?\.\[(?:\d+|[A-Za-z_$][\w$]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\])+/
+
+/** Whether a whole unquoted assignment value only names an environment variable, ignoring closing syntax and sentence punctuation after it. */
+function completeEnvironmentReference(value: string): boolean {
+  if (value.startsWith('"') || value.startsWith("'") || value.startsWith('`')) return false
+  const match = ENVIRONMENT_REFERENCE.exec(value)
+  if (match === null) return false
+  const rest = value.slice(match[0].length)
+  // A bare `$NAME` does not expand inside single quotes, so a shell-closed one can be the literal password rather than a reference.
+  if (match[0].startsWith('$') && !match[0].startsWith('${') && rest.startsWith("'")) return false
+  return /^[)\]}.,;!?\'"`]*$/.test(rest)
+}
+
+/** Whether a whole unquoted object value only names another property, ignoring closing syntax after it. */
+function completePropertyReference(value: string): boolean {
+  if (value.startsWith('"') || value.startsWith("'") || value.startsWith('`')) return false
+  const match = PROPERTY_REFERENCE.exec(value)
+  return match !== null && /^[)\]}.,;!?\'"`]*$/.test(value.slice(match[0].length))
+}
+
+/** Whether ``index`` starts an object key, allowing a quoted key. */
+function objectKeyBefore(text: string, index: number): boolean {
+  return /[{,]\s*["'`]?$/.test(text.slice(0, index))
+}
+
+/** Whether ``index`` is a key inside an unmatched object rather than comma-delimited prose. */
+/** Whether a whole JavaScript comment only gives a policy status rather than a credential value. */
+function credentialPolicyStatus(comment: string): boolean {
+  return /^\s*[A-Za-z0-9_-]*(?:password|passwd|passphrase|secret|token|key)\s*[:=]\s*(?:optional|required)\s*[.,;!?]*\s*$/i.test(comment)
+}
+
+function objectKeyInObject(text: string, index: number): boolean {
+  const before = text.slice(0, index)
+  const delimiter = /([{,])(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*)?["'`]?[A-Za-z0-9_-]*$/.exec(before)
+  if (delimiter === null) return false
+  const at = delimiter.index
+  const gap = before.slice(at + 1)
+  let blockComment = false
+  for (let index = 0; index < gap.length; index++) {
+    if (blockComment) {
+      if (gap.startsWith('*/', index)) {
+        blockComment = false
+        index++
+      }
+    } else if (gap.startsWith('/*', index)) {
+      blockComment = true
+      index++
+    } else if (gap.startsWith('//', index)) {
+      return false
+    }
+  }
+  if (blockComment) return false
+  return before[at] === '{' || insideObject(text, at)
+}
+
+/** Whether a bare value is only a policy status word. */
+function credentialPolicyValue(value: string): boolean {
+  return /^(?:optional|required)$/i.test(value.replace(/[.,;!?]+$/, ''))
+}
+
+/** Whether a value is only an environment/property reference followed by closed JavaScript comment trivia and closing punctuation. */
+function referenceWithTrailingCommentTrivia(value: string): boolean {
+  const scanned = scanJavaScriptComments(value)
+  const first = scanned.ranges[0]
+  if (first === undefined) return false
+  const markerStart = first[0] - 2
+  if (markerStart < 0) return false
+  for (const [start, end] of scanned.ranges) {
+    if (value.slice(start - 2, start) === '/*' && value.slice(end, end + 2) !== '*/') return false
+  }
+  const prefix = value.slice(0, markerStart)
+  if (!scanned.stripped.startsWith(prefix)) return false
+  const reference = prefix.trim()
+  if (!completeEnvironmentReference(reference)) return false
+  if (scanned.comments.some(comment => {
+    const compact = comment.trim().replace(/[.,;!?]+$/, '')
+    return /(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{8,}|[a-z]{16,}|(?=[^\s]*[0-9_./+=-])[^\s]{8,}/.test(comment) || (!credentialPolicyValue(compact) && /^[A-Za-z]{8,}$/.test(compact))
+  })) return false
+  return /^[\s)\]}.,;!?'"`]*$/.test(scanned.stripped.slice(prefix.length))
+}
+
+function credentialAssignmentValue(matched: string): string {
+  return matched.slice(matched.search(/[:=]/) + 1).trimStart()
+}
+
+function credentialAssignment(text: string): boolean {
+  for (const match of text.matchAll(CREDENTIAL_ASSIGNMENT_SHAPE)) {
+    const value = credentialAssignmentValue(match[0])
+    const start = match.index ?? 0
+    if (credentialPolicyValue(value) && inJavaScriptComment(text, start)) continue
+    if (completeEnvironmentReference(value)) continue
+    const separator = match[0].search(/[:=]/)
+    let valueOffset = separator + 1
+    while (/\s/.test(match[0][valueOffset] ?? '')) valueOffset++
+    if (referenceWithTrailingCommentTrivia(text.slice(start + valueOffset))) continue
+    if (objectKeyInObject(text, start)) continue
+    return true
+  }
+  return false
+}
+
+// A credential-named key in object position can carry its literal behind fallback syntax the assignment shape never
+// reaches (`{clientSecret: null ?? '…'}`, `{clientSecret: cond ? '…' : fallback}`). The whole value expression up to
+// the object boundary decides: a complete environment or property reference stays pinnable, anything else refuses.
+const OBJECT_CREDENTIAL_KEY = /[{,](?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*)?["'`]?(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)|proxy-authorization|authorization|(?:[a-z0-9]+[-_])+(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:[a-z0-9]+[-_])*(?:private|access|auth|api|session|signing|encryption|functions|subscription)[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token)|password|passwd|passphrase|secret|token)["'`]?(?:(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*\])?(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*[:=]\s*/gi
+
+/** Index where the object-value expression starting at `start` ends: the next top-level `,` or the object's `}`. */
+function objectExpressionEnd(text: string, start: number): number {
+  let depth = 0
+  let index = start
+  let lineComment = false
+  let blockComment = false
+  while (index < text.length) {
+    const char = text[index]
+    const next = text[index + 1]
+    if (lineComment) {
+      if (char === '\n') lineComment = false
+    } else if (blockComment) {
+      if (char === '*' && next === '/') {
+        blockComment = false
+        index++
+      }
+    } else if (char === '/' && next === '/' && javascriptCommentMarker(text, index)) {
+      lineComment = true
+      index++
+    } else if (char === '/' && next === '*' && javascriptCommentMarker(text, index)) {
+      blockComment = true
+      index++
+    } else if (char === '"' || char === "'" || char === '`') {
+      index++
+      while (index < text.length && text[index] !== char) {
+        if (text[index] === '\\') index++
+        index++
+      }
+    } else if (char === '(' || char === '[' || char === '{') {
+      depth++
+    } else if (char === '}') {
+      if (depth === 0) return index
+      depth--
+    } else if ((char === ')' || char === ']') && depth > 0) {
+      depth--
+    } else if (char === ',' && depth === 0) {
+      return index
+    }
+    index++
+  }
+  return index
+}
+
+/** Whether the `/` at ``index`` opens a regex literal: only where an expression may start. A slash after a value
+ * (word, digit, `)`, `]`, quote) is division or prose, so pairing it with a later slash must not swallow object braces. */
+function regexPosition(text: string, index: number): boolean {
+  let before = index - 1
+  while (before >= 0 && /\s/.test(text[before])) before--
+  if (before < 0) return true
+  const char = text[before]
+  if ('(,=:[!&|?;+-*%^~<>'.includes(char)) return true
+  if (/[A-Za-z_]/.test(char)) {
+    let wordStart = before
+    while (wordStart >= 0 && /[A-Za-z0-9_]/.test(text[wordStart])) wordStart--
+    return /^(?:return|throw|case|typeof|void|delete|yield|await|else|do|in|of|instanceof|new)$/.test(text.slice(wordStart + 1, before + 1))
+  }
+  return false
+}
+
+/** Whether a comma or brace at ``end`` is inside the object opened at ``start``, skipping strings and comments. */
+function insideObjectFrom(text: string, start: number, end: number): boolean {
+  let depth = 0
+  let quote = ''
+  let escaped = false
+  let lineComment = false
+  let blockComment = false
+  for (let index = start; index < end; index++) {
+    const char = text[index]
+    const next = text[index + 1]
+    if (lineComment) {
+      if (char === '\n') lineComment = false
+    } else if (blockComment) {
+      if (char === '*' && next === '/') {
+        blockComment = false
+        index++
+      }
+    } else if (quote !== '') {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = ''
+    } else if (char === '/' && next === '/') {
+      lineComment = true
+      index++
+    } else if (char === '/' && next === '*') {
+      blockComment = true
+      index++
+    } else if (char === '/' && regexPosition(text, index)) {
+      let regexEnd = index + 1
+      let regexEscaped = false
+      let characterClass = false
+      while (regexEnd < end && text[regexEnd] !== '\n') {
+        const part = text[regexEnd]
+        if (regexEscaped) regexEscaped = false
+        else if (part === '\\') regexEscaped = true
+        else if (part === '[') characterClass = true
+        else if (part === ']') characterClass = false
+        else if (part === '/' && !characterClass) break
+        regexEnd++
+      }
+      if (regexEnd < end && text[regexEnd] === '/') index = regexEnd
+    } else if (char === '"' || char === "'" || char === '`') {
+      quote = char
+    } else if (char === '{') {
+      depth++
+    } else if (char === '}') {
+      depth = Math.max(0, depth - 1)
+    }
+  }
+  return depth > 0
+}
+
+/** Whether quoted text after a brace carries a comma before its closing quote or the delimiter being classified. */
+function quotedCommaAfterBrace(text: string, start: number, end: number, quote: string): boolean {
+  let escaped = false
+  let nestedQuote = false
+  let propertyMaterial = false
+  for (let index = start + 1; index <= end && index < text.length; index++) {
+    const char = text[index]
+    if (escaped) escaped = false
+    else if (char === '\\') escaped = true
+    else if (char === quote) {
+      if (!nestedQuote && !/[A-Za-z0-9_]/.test(text[index + 1] ?? '')) return false
+      nestedQuote = true
+    } else if (char === ',') return propertyMaterial
+    else if (!/\s/.test(char)) propertyMaterial = true
+  }
+  return false
+}
+
+/** Indices of `{` before ``end`` that sit in code, not inside a string, comment or regex literal.
+ *
+ * A quote opens only after a non-word character, so prose contractions like `Don't` do not swallow the
+ * object braces that follow them; `'key'`/`"key"` after `=`, `[`, `{`, `,` or whitespace still do.
+ */
+function codeBraceIndexes(text: string, end: number): number[] {
+  const braces: number[] = []
+  let quote = ''
+  let escaped = false
+  let lineComment = false
+  let blockComment = false
+  let url = false
+  for (let index = 0; index < end; index++) {
+    const char = text[index]
+    const next = text[index + 1]
+    if (url) {
+      // `scheme://…` is prose, not a comment: nothing inside it opens a string, comment or object.
+      if (/[\s'"`,;)]/.test(char)) url = false
+      else continue
+    }
+    if (lineComment) {
+      if (char === '\n') lineComment = false
+    } else if (blockComment) {
+      if (char === '*' && next === '/') {
+        blockComment = false
+        index++
+      }
+    } else if (quote !== '') {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = ''
+      else if (char === '{' && quotedCommaAfterBrace(text, index, end, quote)) braces.push(index)
+    } else if (char === '/' && next === '/') {
+      if ((index > 0 && text[index - 1] === ':') || SCHEME_RELATIVE_LINK.test(text.slice(index, end))) {
+        url = true
+        index++
+      } else {
+        lineComment = true
+        index++
+      }
+    } else if (char === '/' && next === '*') {
+      blockComment = true
+      index++
+    } else if (char === '/' && regexPosition(text, index)) {
+      let regexEnd = index + 1
+      let regexEscaped = false
+      let characterClass = false
+      while (regexEnd < end && text[regexEnd] !== '\n') {
+        const part = text[regexEnd]
+        if (regexEscaped) regexEscaped = false
+        else if (part === '\\') regexEscaped = true
+        else if (part === '[') characterClass = true
+        else if (part === ']') characterClass = false
+        else if (part === '/' && !characterClass) break
+        regexEnd++
+      }
+      if (regexEnd < end && text[regexEnd] === '/') index = regexEnd
+    } else if ((char === '"' || char === "'" || char === '`')
+        && !(index > 0 && /[A-Za-z0-9_]/.test(text[index - 1]))) {
+      quote = char
+    } else if (char === '{') {
+      braces.push(index)
+    }
+  }
+  return braces
+}
+
+/** Whether a comma or brace at ``end`` is inside an unmatched object brace, ignoring prose before each candidate object. */
+function insideObject(text: string, end: number): boolean {
+  const braces = codeBraceIndexes(text, end)
+  for (let index = braces.length - 1; index >= 0; index--) {
+    if (insideObjectFrom(text, braces[index], end)) return true
+  }
+  return false
+}
+
+/** Whether a slash pair is a plausible JavaScript comment opener rather than prose, a link or a glob. */
+function javascriptCommentMarker(text: string, index: number): boolean {
+  if (text[index] === '/' && text[index + 1] === '/') {
+    if ((index > 0 && text[index - 1] === ':') || SCHEME_RELATIVE_LINK.test(text.slice(index))) return false
+  }
+  if (index === 0) return true
+  const before = text[index - 1]
+  if (/\s/.test(before) || '([{=,:;!&|?+-*%^~<>"\'`'.includes(before)) return true
+  if (!/[A-Za-z0-9_\]]/.test(before)) return false
+  if (text[index + 1] === '/') return true
+  return text[index + 2] !== '/' && text.indexOf('*/', index + 2) !== -1
+}
+
+/** Scan JavaScript comments without cutting comment markers inside a string. */
+function scanJavaScriptComments(text: string): { stripped: string, comments: string[], ranges: Array<[number, number]> } {
+  let stripped = ''
+  const comments: string[] = []
+  const ranges: Array<[number, number]> = []
+  let quote = ''
+  let escaped = false
+  let lineComment = false
+  let blockComment = false
+  let commentStart = 0
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]
+    const next = text[index + 1]
+    if (lineComment) {
+      if (char === '\n') {
+        comments.push(text.slice(commentStart, index))
+        ranges.push([commentStart, index])
+        lineComment = false
+        stripped += char
+      }
+    } else if (blockComment) {
+      if (char === '*' && next === '/') {
+        comments.push(text.slice(commentStart, index))
+        ranges.push([commentStart, index])
+        blockComment = false
+        index++
+      }
+    } else if (quote !== '') {
+      stripped += char
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = ''
+    } else if (char === '/' && next === '/' && javascriptCommentMarker(text, index)) {
+      lineComment = true
+      commentStart = index + 2
+      index++
+    } else if (char === '/' && next === '*' && javascriptCommentMarker(text, index)) {
+      blockComment = true
+      commentStart = index + 2
+      index++
+    } else if (char === '"' || char === "'" || char === '`') {
+      quote = char
+      stripped += char
+    } else {
+      stripped += char
+    }
+  }
+  if (lineComment || blockComment) {
+    comments.push(text.slice(commentStart))
+    ranges.push([commentStart, text.length])
+  }
+  return { stripped, comments, ranges }
+}
+
+/** Whether an offset lies inside JavaScript comment text. */
+function inJavaScriptComment(text: string, index: number): boolean {
+  return scanJavaScriptComments(text).ranges.some(([start, end]) => index >= start && index < end)
+}
+
+/** Remove JavaScript comments without cutting `//` inside a string. */
+function withoutJavaScriptComments(text: string): string {
+  return scanJavaScriptComments(text).stripped
+}
+
+/** First index after whitespace and JavaScript comments in a key prefix. */
+function afterJavaScriptTrivia(text: string, start: number): number {
+  let index = start
+  for (;;) {
+    while (index < text.length && /\s/.test(text[index])) index++
+    if (text.startsWith('/*', index)) {
+      const end = text.indexOf('*/', index + 2)
+      index = end === -1 ? text.length : end + 2
+    } else if (text.startsWith('//', index)) {
+      const end = text.indexOf('\n', index + 2)
+      index = end === -1 ? text.length : end + 1
+    } else {
+      return index
+    }
+  }
+}
+
+/** Whether a JavaScript comment itself carries credential-shaped material the pin would still copy to the model. */
+function commentCredentialMaterial(text: string): boolean {
+  for (const comment of scanJavaScriptComments(text).comments) {
+    if (credentialPolicyStatus(comment)) continue
+    if (/(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,}|[a-z]{16,}/.test(comment) || credentialAssignment(comment) || credentialHeader(comment)) return true
+  }
+  return false
+}
+
+function objectCredentialExpression(text: string): boolean {
+  for (const match of text.matchAll(OBJECT_CREDENTIAL_KEY)) {
+    const delimiter = match.index ?? 0
+    if (text[delimiter] !== '{' && !insideObject(text, delimiter)) continue
+    const bracket = afterJavaScriptTrivia(match[0], 1)
+    if (match[0][bracket] === '[') {
+      const name = afterJavaScriptTrivia(match[0], bracket + 1)
+      if (!"\"'`".includes(match[0][name] ?? '')) continue
+    }
+    const key = withoutJavaScriptComments(match[0]).replace(/^[{,]\s*(?:\[\s*)?["'`]?/, '').replace(/["'`]?(?:\s*\])?\s*[:=]\s*$/, '')
+    if (/^(?:[a-z0-9]+[-_])*public[-_](?:signing|verification|verify)[-_]?key$/i.test(key)) continue
+    const start = delimiter + match[0].length
+    const end = objectExpressionEnd(text, start)
+    const rawExpression = text.slice(start, end)
+    if (commentCredentialMaterial(rawExpression)) return true
+    const expression = withoutJavaScriptComments(rawExpression).trim()
+    if (expression === '') continue
+    if (completeEnvironmentReference(expression) || completePropertyReference(expression)) {
+      const afterObject = text[end] === '}' ? text[end + 1] : undefined
+      if (afterObject === undefined || /[\s.,;!?)\]}'"`]/.test(afterObject)) continue
+    }
+    return true
+  }
+  return false
+}
+
+// A credential-header label (`X-API-Key:`, `PRIVATE-TOKEN:`, `signing_key:`) names a header, not a value. Key-only forms use `=`
+// in the assignment shape; their colon form is classified here. The value decides: environment references and policy prose stay
+// pinnable, while credential-looking material or a complete bare value refuses.
+const CREDENTIAL_HEADER = /\b(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=["']?\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]?key|access[-_]?key|auth[-_]?key|session[-_]?key|signing[-_]?key|encryption[-_]?key|functions[-_]?key|subscription[-_]?key)["']?\s*:\s*(\S{8,})/gi
+
+function credentialHeader(text: string): boolean {
+  for (const match of text.matchAll(CREDENTIAL_HEADER)) {
+    const raw = match[1]
+    if (completeEnvironmentReference(raw)) continue
+    let value = raw
+    let shellClosed = false
+    while (value.length > 0 && "\"'`)]}.,;!?".includes(value.at(-1)!)) {
+      shellClosed ||= "\"'`".includes(value.at(-1)!)
+      value = value.slice(0, -1)
+    }
+    const valueStart = (match.index ?? 0) + match[0].length - raw.length
+    // Inside an object literal a property-access value is a configuration reference, not the key text; a bare word stays ambiguous.
+    const start = match.index ?? 0
+    if (credentialPolicyValue(value) && inJavaScriptComment(text, start)) continue
+    if (objectKeyInObject(text, start)) continue
+    if (text[valueStart - 1] === ':') return true
+    const capitals = (value.match(/[A-Z]/g) || []).length
+    if (/[0-9]|[^A-Za-z0-9]/.test(value) || capitals >= 2) return true
+    const after = text.slice((match.index ?? 0) + match[0].length)
+    if (after.length === 0 || shellClosed || "\"'`)]}.,;!?".includes(after[0])) return true
+  }
+  return false
+}
+
 
 const SECRET_SHAPES: RegExp[] = [
   // Vendor prefixes. `sk-` needs a hyphen; Stripe's live/test keys use an underscore (`sk_live_`, `sk_test_`).
@@ -70,7 +542,6 @@ const SECRET_SHAPES: RegExp[] = [
   // glued to a path is deliberately ambiguous and left out rather than misusing ordinary capitalized paths.
   /\b[0-9a-f]{32,}\b/i,
   /(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?![A-Za-z0-9+/]*(?:-[A-Za-z0-9]+)*\/[a-z]{2,})(?:[A-Za-z0-9+/]{24,}(?![\w/+=])|[A-Za-z0-9+/]{24,}={1,2}(?![\w+=]))/,
-  CREDENTIAL_ASSIGNMENT_SHAPE,
 ]
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
@@ -93,7 +564,8 @@ const PASSWORD_LENGTH_POLICY_VALUE = new RegExp(
  * `passphrase = correcthorsebattery` is refused.
  */
 function multiwordPassphraseAssignment(text: string): boolean {
-  return MULTIWORD_PASSPHRASE_ASSIGNMENT.test(text)
+  const match = MULTIWORD_PASSPHRASE_ASSIGNMENT.exec(text)
+  return match !== null && !referenceWithTrailingCommentTrivia(match[1] ?? '')
 }
 
 function exactPasswordLengthPolicy(text: string): boolean {
@@ -104,6 +576,8 @@ function exactPasswordLengthPolicy(text: string): boolean {
 function passphraseAssignment(text: string): boolean {
   for (const match of text.matchAll(PASSPHRASE_ASSIGNMENT)) {
     const raw = match[1]
+    if (completeEnvironmentReference(raw)) continue
+    if (credentialPolicyValue(raw) && inJavaScriptComment(text, match.index ?? 0)) continue
     const quoted = raw.startsWith('"') || raw.startsWith("'")
     const value = quoted ? raw.slice(1, -1) : raw
     // Where the value ends in the original text: a quoted value always ends at its quote; an unquoted one must be followed only by the end
@@ -126,8 +600,8 @@ export function refusal(text: string): string | undefined {
   if (hasHidden(text)) return HIDDEN_REFUSAL
   const chars = codePointLength(text)
   if (chars > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${chars}).`
-  const independentCredential = SECRET_SHAPES.some(shape => shape !== CREDENTIAL_ASSIGNMENT_SHAPE && shape.test(text))
-  const assignmentCredential = CREDENTIAL_ASSIGNMENT_SHAPE.test(text) || passphraseAssignment(text) || multiwordPassphraseAssignment(text)
+  const independentCredential = SECRET_SHAPES.some(shape => shape.test(text))
+  const assignmentCredential = credentialAssignment(text) || objectCredentialExpression(text) || passphraseAssignment(text) || multiwordPassphraseAssignment(text) || credentialHeader(text)
   if (independentCredential || (!exactPasswordLengthPolicy(text) && assignmentCredential)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
   return undefined
 }
