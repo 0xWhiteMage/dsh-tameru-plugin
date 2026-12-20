@@ -40,8 +40,27 @@ export interface PinStore {
 // service prefix (`DB_PASSWORD`, `AWS_SECRET_KEY`). The value must look like a credential, not like advice: an unquoted value is one word
 // (no spaces) with a digit or a separator, or a single 8+ character word that ENDS the line or is followed by a full stop and then the end —
 // so `password = hunter22` and `passphrase = correcthorsebattery` are refused, while "Generate a passphrase: preferably, use six random
-// words." (prose continues after the comma) passes.
-const CREDENTIAL_ASSIGNMENT_SHAPE = /(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)\s*[:=]\s*(?!\d+\s*-?\s*(?:characters|character|chars|char)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?!(?:process\.env(?:\.[A-Za-z_$][\w$]*|\[(?:"[^"\n]*"|'[^'\n]*')\])|\$\{[^}\n]*\}|\$[A-Za-z_]\w*)(?=[\s.,;:!?)\]}"']|$))(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token))\s*[:=]\s*(?!(?:process\.env(?:\.[A-Za-z_$][\w$]*|\[(?:"[^"\n]*"|'[^'\n]*')\])|\$\{[^}\n]*\}|\$[A-Za-z_]\w*)(?=[\s.,;:!?)\]}"']|$))(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$))))/i
+// words." (prose continues after the comma) passes. A complete unquoted environment-variable reference is not the secret value.
+const CREDENTIAL_ASSIGNMENT_SHAPE = /(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)\s*[:=]\s*(?!\d+\s*-?\s*(?:characters|character|chars|char)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token))\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$))))/gi
+
+const ENVIRONMENT_REFERENCE = /^(?:process\.env(?:\.[A-Za-z_$][\w$]*|\[(?:"[A-Za-z_$][\w$]*"|'[A-Za-z_$][\w$]*')\])|\$\{[A-Za-z_$][\w$]*\}|\$[A-Za-z_]\w*)$/
+
+/** Whether a whole unquoted assignment value only names an environment variable, ignoring sentence punctuation after it. */
+function completeEnvironmentReference(value: string): boolean {
+  if (value.startsWith('"') || value.startsWith("'") || value.startsWith('`')) return false
+  return ENVIRONMENT_REFERENCE.test(value.replace(/[.,;!?]+$/, ''))
+}
+
+function credentialAssignmentValue(matched: string): string {
+  return matched.slice(matched.search(/[:=]/) + 1).trimStart()
+}
+
+function credentialAssignment(text: string): boolean {
+  for (const match of text.matchAll(CREDENTIAL_ASSIGNMENT_SHAPE)) {
+    if (!completeEnvironmentReference(credentialAssignmentValue(match[0]))) return true
+  }
+  return false
+}
 
 const SECRET_SHAPES: RegExp[] = [
   // Vendor prefixes. `sk-` needs a hyphen; Stripe's live/test keys use an underscore (`sk_live_`, `sk_test_`).
@@ -70,7 +89,6 @@ const SECRET_SHAPES: RegExp[] = [
   // glued to a path is deliberately ambiguous and left out rather than misusing ordinary capitalized paths.
   /\b[0-9a-f]{32,}\b/i,
   /(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?![A-Za-z0-9+/]*(?:-[A-Za-z0-9]+)*\/[a-z]{2,})(?:[A-Za-z0-9+/]{24,}(?![\w/+=])|[A-Za-z0-9+/]{24,}={1,2}(?![\w+=]))/,
-  CREDENTIAL_ASSIGNMENT_SHAPE,
 ]
 
 const PASSPHRASE_ASSIGNMENT = /\bpassphrase\s*[:=]\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+'|\S+)/gi
@@ -104,6 +122,7 @@ function exactPasswordLengthPolicy(text: string): boolean {
 function passphraseAssignment(text: string): boolean {
   for (const match of text.matchAll(PASSPHRASE_ASSIGNMENT)) {
     const raw = match[1]
+    if (completeEnvironmentReference(raw)) continue
     const quoted = raw.startsWith('"') || raw.startsWith("'")
     const value = quoted ? raw.slice(1, -1) : raw
     // Where the value ends in the original text: a quoted value always ends at its quote; an unquoted one must be followed only by the end
@@ -126,8 +145,8 @@ export function refusal(text: string): string | undefined {
   if (hasHidden(text)) return HIDDEN_REFUSAL
   const chars = codePointLength(text)
   if (chars > MAX_PIN_CHARS) return `A pin can be at most ${MAX_PIN_CHARS} characters (this one is ${chars}).`
-  const independentCredential = SECRET_SHAPES.some(shape => shape !== CREDENTIAL_ASSIGNMENT_SHAPE && shape.test(text))
-  const assignmentCredential = CREDENTIAL_ASSIGNMENT_SHAPE.test(text) || passphraseAssignment(text) || multiwordPassphraseAssignment(text)
+  const independentCredential = SECRET_SHAPES.some(shape => shape.test(text))
+  const assignmentCredential = credentialAssignment(text) || passphraseAssignment(text) || multiwordPassphraseAssignment(text)
   if (independentCredential || (!exactPasswordLengthPolicy(text) && assignmentCredential)) return 'That looks like a credential, and pins are sent to the model on every request, so it was not pinned.'
   return undefined
 }

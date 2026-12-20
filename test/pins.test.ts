@@ -94,7 +94,7 @@ test('the credential screen covers the vendor, assignment and high-entropy shape
 
 // An assignment whose whole unquoted value is an environment-variable reference names where the secret lives, not the secret:
 // `clientSecret=process.env.OAUTH_CLIENT_SECRET`, `apiToken=${API_TOKEN}`, `password=$DB_PASSWORD`. Quoted values and literal
-// credentials are unchanged: a pin still refuses `clientSecret="process.env.X"` and every literal assignment.
+// credentials are unchanged: a pin still refuses `clientSecret="process.env.X"`, shell fallbacks holding a literal, punctuation-glued literals, and every literal assignment.
 test('environment-variable references pass the credential screen, literals still refuse', () => {
   for (const fine of [
     'clientSecret=process.env.OAUTH_CLIENT_SECRET',
@@ -104,12 +104,19 @@ test('environment-variable references pass the credential screen, literals still
     'token=process.env["API_TOKEN"]',
     "secret=process.env['API_TOKEN']",
     'refreshToken=process.env.REFRESH_TOKEN.',
+    'passphrase=$SSH_PASSPHRASE',
+    'passphrase=$SSH_PASSPHRASE.',
   ]) assert.equal(refusal(fine), undefined, fine)
   for (const secret of [
     'clientSecret=abcdefghijklmnop',
     'refreshToken=abcdefghijklmnop',
     'clientSecret=process.env.OAUTH_CLIENT_SECRET=extra',
     'clientSecret="process.env.OAUTH_CLIENT_SECRET"',
+    'passphrase=correcthorsebattery',
+    'passphrase="a b c d e f"',
+    'clientSecret=${OAUTH_CLIENT_SECRET:-abcdefghijklmnop}',
+    'clientSecret=process.env.OAUTH_CLIENT_SECRET,abcdefghijklmnop',
+    'clientSecret=process.env.OAUTH_CLIENT_SECRET;abcdefghijklmnop',
   ]) assert.ok(refusal(secret), secret)
 })
 
