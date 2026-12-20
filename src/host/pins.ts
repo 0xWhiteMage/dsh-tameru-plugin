@@ -41,7 +41,7 @@ export interface PinStore {
 // (no spaces) with a digit or a separator, or a single 8+ character word that ENDS the line or is followed by a full stop and then the end —
 // so `password = hunter22` and `passphrase = correcthorsebattery` are refused, while "Generate a passphrase: preferably, use six random
 // words." (prose continues after the comma) passes. A complete unquoted environment-variable reference is not the secret value.
-const CREDENTIAL_ASSIGNMENT_SHAPE = /(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)\s*[:=]\s*(?!\d+\s*-?\s*(?:characters|character|chars|char)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:private|access|auth|session|signing|encryption|functions|subscription)[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token))\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$))))/gi
+const CREDENTIAL_ASSIGNMENT_SHAPE = /(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)\s*[:=]\s*(?!\d+\s*-?\s*(?:characters|character|chars|char)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:private|access|auth|session|signing|encryption|functions|subscription)[_-]?key(?=\s*=)|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token))\s*[:=]\s*(?:"(?:\\.|[^"\\]){8,}"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:$|\.\s*$|[.,;!?]\s*$))))/gi
 
 const ENVIRONMENT_REFERENCE = /^(?:process\.env(?:\.[A-Za-z_$][\w$]*|\[(?:"[A-Za-z_$][\w$]*"|'[A-Za-z_$][\w$]*')\])|\$\{[A-Za-z_$][\w$]*\}|\$[A-Za-z_]\w*)/
 
@@ -67,8 +67,9 @@ function credentialAssignment(text: string): boolean {
   return false
 }
 
-// A credential-header label (`X-API-Key:`, `PRIVATE-TOKEN:`, `signing_key:`) names a header, not a value. The value decides:
-// environment references and policy prose stay pinnable, while credential-looking material or a complete bare value refuses.
+// A credential-header label (`X-API-Key:`, `PRIVATE-TOKEN:`, `signing_key:`) names a header, not a value. Key-only forms use `=`
+// in the assignment shape; their colon form is classified here. The value decides: environment references and policy prose stay
+// pinnable, while credential-looking material or a complete bare value refuses.
 const CREDENTIAL_HEADER = /\b(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key|functions[-_]key|subscription[-_]key)\s*:\s*(\S{8,})/gi
 
 function credentialHeader(text: string): boolean {

@@ -147,6 +147,7 @@ test('environment-variable references pass the credential screen, literals still
 test('bare credential header labels are value-aware: literals refuse, references and prose pass', () => {
   for (const fine of [
     'Signing-Key: required for release builds',
+    'Signing-Key: required. Rotate it every 90 days.',
     'signing_key: process.env.RELEASE_SIGNING_KEY',
     'PRIVATE-TOKEN: required for all routes',
     'X-API-Key: required for all API routes',
