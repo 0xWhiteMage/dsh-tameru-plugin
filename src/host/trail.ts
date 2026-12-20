@@ -22,7 +22,7 @@ const ZIP_PASSWORD = /(?:^|[\s\"'])-P\s*\S/
 const URL_PASSWORD = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/i
 const GENERIC_CREDENTIAL_FLAG = /(?:^|\s)--[a-z0-9_-]*(?:password|passwd|token|secret|api[-_]?key)(?:=|\s+\S)/i
 const CREDENTIAL_ASSIGNMENT = /(?:^|\s)(?:export\s+)?[A-Za-z0-9_]*(?:password|passwd|passphrase|secret|token|api[_-]?key)[A-Za-z0-9_]*\s*=\s*\S+/i
-const CREDENTIAL_HEADER = /\b(?:proxy-authorization|authorization|x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key|functions[-_]key|subscription[-_]key)\s*:\s*\S+/i
+const CREDENTIAL_HEADER = /\b(?:proxy-authorization|authorization|x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key|functions[-_]key|subscription[-_]key)\s*:\s*[^\s\"']/i
 
 /** True when a command line carries a recognisable credential. Detection is deliberately conservative: a rare look-alike is redacted
  * rather than a credential copied forward. Only a bounded prefix is scanned; the visible entry is capped much earlier, so a credential
@@ -36,11 +36,13 @@ function credentialShapeIn(line: string): boolean {
   if (/\bopenssl(?:\.exe)?\b/.test(lower) && /(?:^|\s)-pass(?:in|out)?\s+pass:\S/.test(line)) return true
   if (/\bcurl(?:\.exe)?\b/.test(lower) && /(?:^|\s)(?:-u\s*\S|--user(?:=|\s+\S))/.test(line)) return true
   if (/\b(?:docker|podman)(?:\.exe)?\b[^\n;|&]*\blogin\b/.test(lower) && (SHORT_PASSWORD.test(line) || /(?:^|\s)--password(?:=|\s+\S)/.test(line))) return true
-  return GENERIC_CREDENTIAL_FLAG.test(line) || CREDENTIAL_ASSIGNMENT.test(line) || CREDENTIAL_HEADER.test(line) || URL_PASSWORD.test(line)
+  return GENERIC_CREDENTIAL_FLAG.test(line) || CREDENTIAL_ASSIGNMENT.test(line) || URL_PASSWORD.test(line)
 }
 
 function credentialInCommand(text: string): boolean {
-  const line = withoutHidden(text).replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, ' ').replace(/\s+/g, ' ').replace(/["']/g, '').slice(0, PASSWORD_SCAN_CHARS)
+  const visible = withoutHidden(text).replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, ' ').replace(/\s+/g, ' ').slice(0, PASSWORD_SCAN_CHARS)
+  if (CREDENTIAL_HEADER.test(visible) || CREDENTIAL_HEADER.test(visible.replace(/\\/g, '/'))) return true
+  const line = visible.replace(/["']/g, '')
   // Windows paths need separators preserved; shell escaping needs them dropped (`sshpas\s` is still `sshpass`).
   return credentialShapeIn(line.replace(/\\/g, '/')) || credentialShapeIn(line.replace(/\\/g, ''))
 }
