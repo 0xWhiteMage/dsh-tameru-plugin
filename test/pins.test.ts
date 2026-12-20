@@ -123,6 +123,10 @@ test('environment-variable references pass the credential screen, literals still
     'refreshToken=process.env.REFRESH_TOKEN.',
     'passphrase=$SSH_PASSPHRASE',
     'passphrase=$SSH_PASSPHRASE.',
+    'password: $DB_PASSWORD // loaded at startup',
+    'passphrase=$SSH_PASSPHRASE /* loaded at startup */',
+    'token=process.env.API_TOKEN/* from deployment */',
+    'token=config.apiToken/* from deployment */',
     'Use {clientSecret: process.env.OAUTH_CLIENT_SECRET}',
     'Use (clientSecret=process.env.OAUTH_CLIENT_SECRET) in production',
     'apiToken=${API_TOKEN}.',
@@ -139,6 +143,11 @@ test('environment-variable references pass the credential screen, literals still
     'clientSecret=process.env.OAUTH_CLIENT_SECRET;abcdefghijklmnop',
     'clientSecret=process.env.OAUTH_CLIENT_SECRET}-extra',
     'clientSecret=process.env.OAUTH_CLIENT_SECRET)abcdefghijklmnop',
+    'password: super//secret',
+    'password: $DB_PASSWORD // hunter22secret',
+    'passphrase=$SSH_PASSPHRASE /* correcthorsebattery */',
+    'token=process.env.API_TOKEN/* hunter22secret */',
+    'token=process.env.API_TOKEN/* from deployment */ abcdefghijklmnop',
   ]) assert.ok(refusal(secret), secret)
 })
 

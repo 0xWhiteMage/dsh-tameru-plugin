@@ -105,6 +105,24 @@ function credentialPolicyValue(value: string): boolean {
   return /^(?:optional|required)$/i.test(value.replace(/[.,;!?]+$/, ''))
 }
 
+/** Whether a value is only an environment/property reference followed by closed JavaScript comment trivia and closing punctuation. */
+function referenceWithTrailingCommentTrivia(value: string): boolean {
+  const scanned = scanJavaScriptComments(value)
+  const first = scanned.ranges[0]
+  if (first === undefined) return false
+  const markerStart = first[0] - 2
+  if (markerStart < 0) return false
+  for (const [start, end] of scanned.ranges) {
+    if (value.slice(start - 2, start) === '/*' && value.slice(end, end + 2) !== '*/') return false
+  }
+  const prefix = value.slice(0, markerStart)
+  if (!scanned.stripped.startsWith(prefix)) return false
+  const reference = prefix.trim()
+  if (!completeEnvironmentReference(reference) && !completePropertyReference(reference)) return false
+  if (scanned.comments.some(comment => /(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,}|[a-z]{16,}/.test(comment))) return false
+  return /^[\s)\]}.,;!?'"`]*$/.test(scanned.stripped.slice(prefix.length))
+}
+
 function credentialAssignmentValue(matched: string): string {
   return matched.slice(matched.search(/[:=]/) + 1).trimStart()
 }
@@ -114,7 +132,11 @@ function credentialAssignment(text: string): boolean {
     const value = credentialAssignmentValue(match[0])
     const start = match.index ?? 0
     if (credentialPolicyValue(value) && inJavaScriptComment(text, start)) continue
-    if (completeEnvironmentReference(value)) continue
+    if (completeEnvironmentReference(value) || completePropertyReference(value)) continue
+    const separator = match[0].search(/[:=]/)
+    let valueOffset = separator + 1
+    while (/\s/.test(match[0][valueOffset] ?? '')) valueOffset++
+    if (referenceWithTrailingCommentTrivia(text.slice(start + valueOffset))) continue
     if (objectKeyInObject(text, start)) continue
     return true
   }
@@ -539,7 +561,8 @@ const PASSWORD_LENGTH_POLICY_VALUE = new RegExp(
  * `passphrase = correcthorsebattery` is refused.
  */
 function multiwordPassphraseAssignment(text: string): boolean {
-  return MULTIWORD_PASSPHRASE_ASSIGNMENT.test(text)
+  const match = MULTIWORD_PASSPHRASE_ASSIGNMENT.exec(text)
+  return match !== null && !referenceWithTrailingCommentTrivia(match[1] ?? '')
 }
 
 function exactPasswordLengthPolicy(text: string): boolean {
