@@ -126,6 +126,8 @@ test('environment-variable references pass the credential screen, literals still
     'password: $DB_PASSWORD // loaded at startup',
     'passphrase=$SSH_PASSPHRASE /* loaded at startup */',
     'token=process.env.API_TOKEN/* from deployment */',
+    'clientSecret=process.env.CLIENT_SECRET/* optional */',
+    'clientSecret=process.env.CLIENT_SECRET/* required */',
     'Use {clientSecret: process.env.OAUTH_CLIENT_SECRET}',
     'Use (clientSecret=process.env.OAUTH_CLIENT_SECRET) in production',
     'apiToken=${API_TOKEN}.',
