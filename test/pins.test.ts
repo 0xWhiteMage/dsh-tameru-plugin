@@ -239,6 +239,7 @@ test('bare credential header labels are value-aware: literals refuse, references
     "Use foo/bar {other: 1, clientSecret: null ?? 'abcdefghijklmnop'} and baz/qux.",
     "{a: x/y {b: c/d}, clientSecret: null ?? 'abcdefghijklmnop'}",
     "{a: 1, b: return /}/ , clientSecret: null ?? 'abcdefghijklmnop'}",
+    'See //example.com/x then {other: 1, clientSecret: null ?? \'abcdefghijklmnop\'}',
     "{/* c */ clientSecret: null ?? 'abcdefghijklmnop'}",
     "{other: 1, /* c */ clientSecret: null ?? 'abcdefghijklmnop'}",
     "{clientSecret /* c */: null ?? 'abcdefghijklmnop'}",
