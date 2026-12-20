@@ -61,6 +61,11 @@ test('the credential screen covers the vendor, assignment and high-entropy shape
     "curl -H 'X-API-Key: hunter22secret' https://example.com",
     "curl -H 'PRIVATE-TOKEN: hunter22secret' https://example.com",
     "curl -H 'X-Client-Secret: hunter22secret' https://example.com",
+    "curl -H 'X-Access-Key: hunter22secret' https://example.com",
+    "curl -H 'X-Session-Key: hunter22secret' https://example.com",
+    "curl -H 'X-Auth-Key: hunter22secret' https://example.com",
+    "curl -H 'X-Signing-Key: hunter22secret' https://example.com",
+    "curl -H 'X-Encryption-Key: hunter22secret' https://example.com",
     'postgres://admin:s3cr3tpass@host/db', // password in a URL
     'https://hooks.slack.com/services/T000/B000/abcdefghijklmnop',
     'https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz',
