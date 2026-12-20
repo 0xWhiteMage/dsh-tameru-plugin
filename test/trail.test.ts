@@ -46,6 +46,12 @@ test('commands carrying credentials are redacted before they are bounded', () =>
     ['credential-assignment', 'export DB_PASSWORD=hunter22 && npm start'],
     ['suffixed-credential-assignment', 'AWS_SECRET_ACCESS_KEY=hunter22 aws s3 ls'],
     ['authorization-header', "curl -H 'Authorization: Bearer hunter22abcdef' https://example.com"],
+    ['api-key-header', "curl -H 'X-API-Key: hunter22secret' https://example.com"],
+    ['private-token-header', "curl -H 'PRIVATE-TOKEN: hunter22secret' https://example.com"],
+    ['client-secret-header', "curl -H 'X-Client-Secret: hunter22secret' https://example.com"],
+    ['access-key-header', "curl -H 'X-Access-Key: hunter22secret' https://example.com"],
+    ['functions-key-header', "curl -H 'X-Functions-Key: hunter22secret' https://example.com"],
+    ['subscription-key-header', "curl -H 'Ocp-Apim-Subscription-Key: hunter22secret' https://example.com"],
     ['generic-password-flag', 'helm repo add --username user --password hunter22 repo https://example.com'],
     ['prefixed-token-flag', 'ci publish --access-token hunter22'],
     ['windows', 'C\\\\Tools\\\\sshpass.exe -p hunter22 ssh host'],
@@ -64,6 +70,18 @@ test('commands carrying credentials are redacted before they are bounded', () =>
   noteMessage(trail, result('tokenlimit'), calls)
   noteMessage(trail, call('urluser', 'git clone https://user@example.com/repo.git'), calls)
   noteMessage(trail, result('urluser'), calls)
+  noteMessage(trail, call('requestid', "curl -H 'X-Request-Id: tracevalue' https://example.com"), calls)
+  noteMessage(trail, result('requestid'), calls)
+  noteMessage(trail, call('maxtokens', "curl -H 'Max-Tokens: 4096' https://example.com"), calls)
+  noteMessage(trail, result('maxtokens'), calls)
+  noteMessage(trail, call('xtokenlimit', "curl -H 'X-Token-Limit: 4096' https://example.com"), calls)
+  noteMessage(trail, result('xtokenlimit'), calls)
+  noteMessage(trail, call('idempotency', "curl -H 'X-Idempotency-Key: request-123' https://example.com"), calls)
+  noteMessage(trail, result('idempotency'), calls)
+  noteMessage(trail, call('cachekey', "curl -H 'X-Cache-Key: shard-7' https://example.com"), calls)
+  noteMessage(trail, result('cachekey'), calls)
+  noteMessage(trail, call('passphraseadvice', 'echo Generate a passphrase: preferably six random words'), calls)
+  noteMessage(trail, result('passphraseadvice'), calls)
   markFailures(trail)
   const note = renderTrail(trail)
   for (const secret of ['hunter22', 'correcthorse', 'mypass12']) assert.ok(!note.includes(secret), `${secret} must not reach the Artifact Trail`)
@@ -71,6 +89,44 @@ test('commands carrying credentials are redacted before they are bounded', () =>
   assert.match(note, /npm test -- -print/, 'ordinary look-alike flags remain visible')
   assert.match(note, /--token-limit 100/, 'an option merely sharing a credential prefix remains visible')
   assert.match(note, /https:\/\/user@example\.com\/repo\.git/, 'a URL without a password remains visible')
+  assert.match(note, /X-Request-Id: tracevalue/, 'a non-credential header remains visible')
+  assert.match(note, /Max-Tokens: 4096/, 'a plural token limit header remains visible')
+  assert.match(note, /X-Token-Limit: 4096/, 'a prefixed token limit header remains visible')
+  assert.match(note, /X-Idempotency-Key: request-123/, 'an idempotency key header remains visible')
+  assert.match(note, /X-Cache-Key: shard-7/, 'a cache key header remains visible')
+  assert.match(note, /Generate a passphrase: preferably six random words/, 'passphrase advice outside a credential header remains visible')
+})
+
+test('credential headers follow shell word boundaries', () => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  const call = (id: string, command: string) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name: 'bash', arguments: JSON.stringify({ command }) }] })
+  const result = (id: string) => ({ role: 'tool', toolCallId: id, source: { kind: 'tool', name: 'bash' }, content: [{ type: 'text', text: 'ok' }] })
+  for (const [id, command] of [
+    ['compact', "curl -H 'X-API-Key:hunter22secret' https://example.com"],
+    ['split', "curl -H 'X-API-Key:'hunter22secret https://example.com"],
+    ['spaced', "curl -H 'X-API-Key: hunter22secret' https://example.com"],
+    ['escaped-data-quote', 'curl -H "X-API-Key: \\"synthetic-key\\"" https://api.example.com'],
+    ['single-data-quote', 'curl -H "X-API-Key: \'synthetic-key\'" https://api.example.com'],
+    ['empty-double-data-quote', 'curl -H "X-API-Key: \\"\\"" https://api.example.com'],
+    ['empty-single-data-quote', 'curl -H "X-API-Key: \'\'" https://api.example.com'],
+    ['quoted-search', 'grep -R \"Ocp-Apim-Subscription-Key:\" docs/'],
+    ['unquoted-search', 'grep -R Ocp-Apim-Subscription-Key: docs/'],
+    ['empty', "curl -H 'Ocp-Apim-Subscription-Key:' https://example.com"],
+  ] as const) {
+    noteMessage(trail, call(id, command), calls)
+    noteMessage(trail, result(id), calls)
+  }
+  markFailures(trail)
+  const note = renderTrail(trail)
+  assert.ok(!note.includes('hunter22secret'))
+  assert.ok(!note.includes('synthetic-key'))
+  assert.equal((note.match(/\[redacted\]/g) ?? []).length, 5)
+  assert.match(note, /X-API-Key: \\"\\"/, 'an empty double-quoted header stays visible')
+  assert.match(note, /X-API-Key: ''/, 'an empty single-quoted header stays visible')
+  assert.match(note, /grep -R \"Ocp-Apim-Subscription-Key:\" docs\//)
+  assert.match(note, /grep -R Ocp-Apim-Subscription-Key: docs\//)
+  assert.match(note, /Ocp-Apim-Subscription-Key:' https/)
 })
 
 
