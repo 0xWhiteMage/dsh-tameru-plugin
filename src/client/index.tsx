@@ -518,6 +518,7 @@ function Bar(props: Json) {
   const act = async (op: string, ref: number) => {
     if (!sessionId) return
     const r = await call('hold', { sessionId, op, ref }).catch(() => ({ ok: false, error: t.unreachable }))
+    if (current.current !== sessionId) return
     if (r.ok) { setProblem(previous => (previous?.kind === 'hold' ? null : previous)); setNotice(op === 'unkeep' ? t.releaseConfirm : t.keepConfirm) } else { setNotice(''); setProblem({ kind: 'hold', raw: String(r.error) }) }
     await load(undefined, true)
   }
