@@ -337,15 +337,20 @@ function Settings({ state, t, send, compact = false }: { state: Json; t: Copy; s
   const [gateText, setGateText] = useState(String(base.gate))
   const [busy, setBusy] = useState(false)
   const form = useRef<HTMLFormElement | null>(null)
+  const baseRef = useRef(base)
+  baseRef.current = base
+  const sync = (next: typeof base) => {
+    setShorten(next.shorten)
+    setChannel(next.channel)
+    setPolicy(next.policy)
+    setGateText(String(next.gate))
+  }
   const baseKey = [base.shorten, base.channel, base.policy, base.gate].join('|')
   const previousBaseKey = useRef(baseKey)
   useEffect(() => {
     if (previousBaseKey.current === baseKey) return
     previousBaseKey.current = baseKey
-    setShorten(base.shorten)
-    setChannel(base.channel)
-    setPolicy(base.policy)
-    setGateText(String(base.gate))
+    sync(base)
   }, [baseKey, base.shorten, base.channel, base.policy, base.gate])
   const gate = Number(gateText)
   const valid = gateText.trim() !== '' && Number.isFinite(gate) && gate >= 0 && gate <= 1
@@ -371,7 +376,7 @@ function Settings({ state, t, send, compact = false }: { state: Json; t: Copy; s
     if (busy) return
     let failed = false
     setBusy(true)
-    void send({ shorten: null, channel: null, policy: null, minConfidence: null }, () => { failed = true }).then(() => { finish(); if (!failed) focusSavedControl() }, finish)
+    void send({ shorten: null, channel: null, policy: null, minConfidence: null }, () => { failed = true }).then(() => { finish(); if (!failed) { sync(baseRef.current); focusSavedControl() } }, finish)
   }
   const choice = (values: string[], current: string, pick: (value: string) => void, label: string, policies = false, disabled: (value: string) => boolean = () => false) =>
     h('span', { className: `tameru-choice${policies ? ' policies' : ''}`, role: 'group', 'aria-label': label },
