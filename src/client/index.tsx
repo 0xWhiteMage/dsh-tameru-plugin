@@ -42,7 +42,7 @@ const STYLE = `
 .tameru-name { flex: none; white-space: nowrap; font-weight: 600; color: var(--t-fg1); cursor: default; }
 .tameru-name small { font-size: var(--t-fs-s); line-height: var(--t-lh-s); font-weight: 400; color: var(--t-fg3); margin-left: 4px; }
 .tameru-phrase { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; color: var(--t-fg3); padding: 2px 6px; border-radius: 6px; }
-.tameru-phrase:hover { background: var(--t-hover); color: var(--t-fg2); }
+button.tameru-phrase:hover { background: var(--t-hover); color: var(--t-fg2); }
 .tameru-gauge { flex: none; display: inline-flex; align-items: center; gap: 6px; cursor: default; font-variant-numeric: tabular-nums; }
 .tameru-gauge b { font-weight: 500; color: var(--t-fg1); } .tameru-gauge small { font-size: var(--t-fs-s); line-height: var(--t-lh-s); color: var(--t-fg3); }
 .tameru-sep { flex: none; width: 1px; height: 16px; background: var(--dsw-alias-border-l2, var(--t-line)); }
@@ -546,7 +546,7 @@ function Bar(props: Json) {
     if (open && tab === next && viewing === null) { close(); return }
     setTab(next); writeTab(next); setViewing(null); setNotice(''); setOpen(true)
   }
-  const goBack = (id: string) => { close(); setTimeout(() => (document.getElementById(id) ?? document.getElementById('tameru-strength'))?.focus(), 0) }
+  const goBack = (id: string) => { close(); setTimeout(() => (document.getElementById(id) ?? document.getElementById('tameru-strength') ?? document.getElementById('tameru-phrase'))?.focus(), 0) }
 
   const act = async (op: string, ref: number) => {
     if (!sessionId) return
@@ -580,6 +580,7 @@ function Bar(props: Json) {
         status.key === 'notRunning' ? t.problems.notRunning : status.key === 'notRunningRetrying' ? t.problems.notRunningRetrying : status.key === 'notConnected' ? t.problems.notConnected : t.problems.problem,
         status.key === 'problem' ? h('small', null, `${t.problems.details} ${problem?.raw ?? state?.failure ?? ''}`) : null))
     : null
+  const canOpen = live || problemLine !== null
 
   const results = !live ? null : (shortened.length === 0 && kept.length === 0)
     ? h('div', { className: 'tameru-line' }, state!.gauge ? t.empty[emptyReasonKey(state!.chat?.lastSkip, state!.gauge.tokens < state!.gauge.startsAt)] : t.gaugeReason(state!.gaugeUnavailable))
@@ -590,7 +591,7 @@ function Bar(props: Json) {
         [...kept].reverse().map(item => h(Row, { key: item.ref, item, t, act, open: () => setViewing(item.ref) })))
 
   const onCardKey = (e: any) => {
-    if (e.key === 'Escape') { setTimeout(() => (document.getElementById(`tameru-launch-${tab}`) ?? document.getElementById('tameru-strength'))?.focus(), 0); return }
+    if (e.key === 'Escape') { setTimeout(() => (document.getElementById(`tameru-launch-${tab}`) ?? document.getElementById('tameru-strength') ?? document.getElementById('tameru-phrase'))?.focus(), 0); return }
     if (e.key !== 'Tab') return
     const items = focusables(cardRef.current)
     const edge = e.shiftKey ? items[0] : items[items.length - 1]
@@ -619,7 +620,7 @@ function Bar(props: Json) {
               h('span', { className: 'tameru-grow' }),
               h(IconButton, { icon: 'close', label: t.close, onClick: () => goBack(`tameru-launch-${tab}`) })),
             h('div', { className: 'tameru-body', role: 'tabpanel', id: 'tameru-tabpanel', 'aria-labelledby': `tameru-tab-${tab}` },
-              !state ? h('div', { className: 'tameru-line' }, failed ? t.unreachable : t.loading) : h(Fragment, null,
+              !state ? (problemLine ?? h('div', { className: 'tameru-line' }, t.loading)) : h(Fragment, null,
                 problemLine,
                 tab === 'settings'
                   ? (live && state!.effective ? h(Settings, { state, t, send }) : null)
@@ -638,7 +639,9 @@ function Bar(props: Json) {
       h('div', { className: 'tameru-id' },
         h('span', { className: `tameru-star ${status.tone}`, 'aria-hidden': true }, h(Drawn, { name: 'star' })),
         h(Tip, { label: t.nameTip(state?.version ?? '') }, h('span', { className: 'tameru-name' }, t.name, h('small', { lang: 'ja' }, t.kana))),
-        phrase ? h('button', { type: 'button', className: 'tameru-phrase', onClick: () => (live ? launch('results') : undefined), title: phrase }, h('span', { 'aria-live': 'polite' }, phrase)) : h('span', { className: 'tameru-phrase' })),
+        phrase && canOpen
+          ? h('button', { type: 'button', id: 'tameru-phrase', className: 'tameru-phrase', 'aria-expanded': open, 'aria-controls': open ? 'tameru-card' : undefined, onClick: () => launch('results'), title: phrase }, h('span', { 'aria-live': 'polite' }, phrase))
+          : h('span', { className: 'tameru-phrase', title: phrase || undefined }, phrase ? h('span', { 'aria-live': 'polite' }, phrase) : null)),
       fullParts ? h(Tip, { label: t.gaugeTitle(gauge!.percent, gauge!.starts, gauge!.compacts) },
         h('span', { className: 'tameru-gauge' }, h(Ring, { percent: gauge!.percent, ...(gauge!.starts !== undefined ? { starts: gauge!.starts } : {}) }),
           h('span', { className: 'tameru-figure' }, fullParts.before ? h('small', { className: 'tameru-word' }, `${fullParts.before} `) : null, h('b', null, fullParts.figure), fullParts.after ? h('small', { className: 'tameru-word' }, ` ${fullParts.after}`) : null))) : null,
