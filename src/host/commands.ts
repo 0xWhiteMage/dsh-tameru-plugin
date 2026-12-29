@@ -86,6 +86,12 @@ export function requestHold(env: Pick<CommandEnv, 'session' | 'meter' | 'stats'>
     if (last?.op !== op.op) env.stats.pending.push(op)
     return { kind: 'success', text: `Queued: reference ${op.ref} will be changed before the agent's next step, because it is working now.` }
   }
+  const before = env.stats.pending.length
+  env.stats.pending = env.stats.pending.filter(queued => queued.ref !== op.ref)
+  const target = op.op === 'unkeep' ? 'shortened' : op.op === 'restore' ? 'restored' : 'kept'
+  if (env.stats.pending.length < before && known.onSurface && known.state === target) {
+    return { kind: 'success', text: `Reference ${op.ref} ${done}.` }
+  }
   const result = applyOp(env.session, env.meter, op)
   return result.ok ? { kind: 'success', text: `Reference ${op.ref} ${done}.` } : { kind: 'error', text: result.reason }
 }

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { handleApi, type ApiEnv } from '../src/host/api.ts'
 import { SHORTENED_PREFIX, type SessionEvent } from '../src/host/messages.ts'
-import { keptHeader, restoredHeader } from '../src/host/originals.ts'
+import { keptHeader, listItems, restoredHeader } from '../src/host/originals.ts'
 import { memoryPins } from '../src/host/pins.ts'
 import { readSaved, writeSaved } from '../src/host/saved-settings.ts'
 import type { SessionLike } from '../src/host/shorten.ts'
@@ -239,4 +239,72 @@ test('unkeep after a stock cut puts back the cut text, not the uncut extract', a
   const back = await request('view', { ref: 1, which: 'shown' })
   assert.ok(back.ok)
   assert.equal(back.text, cut, 'the version Keep replaced is the one unkeep puts back')
+})
+
+test('an idle hold supersedes stale queued requests for the same reference without dropping other references', async () => {
+  const { env, request, session } = panel()
+  // add a second shortened result (original at seq 3, shortened replacement at seq 4 on surface)
+  const secondOriginal = session.append('tool/result', { message: message(original) })
+  const secondShown = session.append('tool/result', { message: message(shown) }, { sourceEventSeqs: [secondOriginal.seq] })
+  session.surface.nodes.push(secondShown.seq)
+
+  const unused = () => assert.fail('shortening must not run')
+  const deps: StepDeps = {
+    get client() { return unused() }, meter: env.meter, settings: { shorten: false }, stats: env.stats,
+    backendFor: unused, resolveModelInfo: unused,
+  }
+  const agent = { session: Object.assign(session, { requestHeader: unused }) }
+  const stats = chatStatsOf(env.stats, session)
+
+  // queue keep for both refs while the agent is working, then end the turn before any pre-step drains them
+  session.append('turn/start', {})
+  assert.equal((await request('hold', { ref: 1, op: 'keep' })).ok, true)
+  assert.equal((await request('hold', { ref: secondOriginal.seq, op: 'keep' })).ok, true)
+  assert.deepEqual(stats.pending, [{ op: 'keep', ref: 1 }, { op: 'keep', ref: secondOriginal.seq }])
+  session.append('turn/end', {})
+
+  // idle restore on ref 1 must supersede ref 1's stale queued keep while preserving ref 3's queued keep
+  const restored = await request('hold', { ref: 1, op: 'restore' })
+  assert.ok(restored.ok && restored.queued === false)
+  assert.deepEqual(stats.pending, [{ op: 'keep', ref: secondOriginal.seq }])
+  assert.equal(listItems(session).find(item => item.ref === 1)!.state, 'restored')
+
+  // next turn's pre-step drains only the remaining queued op; ref 1 stays restored
+  session.append('turn/start', {})
+  await onPreStep(deps, agent)
+  assert.equal(listItems(session).find(item => item.ref === 1)!.state, 'restored')
+  assert.equal(listItems(session).find(item => item.ref === secondOriginal.seq)!.state, 'kept')
+  assert.deepEqual(stats.pending, [])
+  assert.equal(stats.lastFailure, undefined)
+})
+
+test('an idle unkeep cancels a stale queued keep on a shortened result, while refusing when nothing was queued or the row was compacted away', async () => {
+  const { env, request, session } = panel()
+  const stats = chatStatsOf(env.stats, session)
+
+  // without a queued op, idle unkeep on an already-shortened row still refuses
+  const alreadyShortened = await request('hold', { ref: 1, op: 'unkeep' })
+  assert.equal(alreadyShortened.ok, false)
+  if (!alreadyShortened.ok) assert.match(alreadyShortened.error, /already shortened/)
+
+  // queue keep while working, then end turn and cancel it with idle unkeep
+  session.append('turn/start', {})
+  assert.equal((await request('hold', { ref: 1, op: 'keep' })).ok, true)
+  session.append('turn/end', {})
+  const cancelled = await request('hold', { ref: 1, op: 'unkeep' })
+  assert.ok(cancelled.ok && cancelled.queued === false)
+  assert.deepEqual(stats.pending, [])
+  assert.equal(listItems(session).find(item => item.ref === 1)!.state, 'shortened')
+
+  // if a kept row was compacted off the surface, an idle keep still refuses (does not treat historical state as satisfied) and clears the stale queued entry
+  assert.equal((await request('hold', { ref: 1, op: 'keep' })).ok, true)
+  const keptSeq = listItems(session).find(item => item.ref === 1)!.currentSeq
+  session.append('turn/start', {})
+  assert.equal((await request('hold', { ref: 1, op: 'unkeep' })).ok, true)
+  session.surface.nodes.splice(session.surface.nodes.indexOf(keptSeq), 1)
+  session.append('turn/end', {})
+  const gone = await request('hold', { ref: 1, op: 'keep' })
+  assert.equal(gone.ok, false)
+  if (!gone.ok) assert.match(gone.error, /summarised away/)
+  assert.deepEqual(stats.pending, [])
 })
