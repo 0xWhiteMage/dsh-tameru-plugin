@@ -49,7 +49,8 @@ export function callLabel(session: SessionLike, ref: number, callId: unknown): s
       let args: Record<string, unknown> = {}
       try {
         const raw = block.arguments
-        args = typeof raw === 'string' ? JSON.parse(raw) : typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {}
+        const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw
+        args = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
       } catch {
         return ''
       }
@@ -73,14 +74,21 @@ export function rootOf(session: SessionLike, seq: number): number {
   return seq // longer than any real chain: not resolved, so the item is left out
 }
 
-/** A node the Harness's own pruner cut: it cites exactly one result, which has no cut of its own, and its text carries the marker. */
+const STOCK_EDGE_MATCH = 64
+
+/** A node the Harness's own pruner cut: it cites exactly one result, carries the marker, and either introduced the marker or preserved both ends of the cited text verbatim. */
 export function isStockCut(session: SessionLike, seq: number): boolean {
   const sources = sourcesOf(session, seq)
   const text = (() => { const message = session.eventAt(seq)?.data.message; return message ? textOnly(message) : undefined })()
   if (text === undefined || !text.includes(STOCK_PRUNE_MARKER) || sources?.length !== 1) return false
   const cited = session.eventAt(sources[0]!)?.data.message
   const citedText = cited ? textOnly(cited) : undefined
-  return citedText !== undefined && !citedText.includes(STOCK_PRUNE_MARKER)
+  if (citedText === undefined) return false
+  if (!citedText.includes(STOCK_PRUNE_MARKER)) return true
+  return citedText.length >= STOCK_EDGE_MATCH
+    && text.length < citedText.length
+    && text.startsWith(citedText.slice(0, STOCK_EDGE_MATCH))
+    && text.endsWith(citedText.slice(-STOCK_EDGE_MATCH))
 }
 
 /** True when `seq` is a replacement node written by Tameru (cites a `tool/result` source and is not a stock cut). */
