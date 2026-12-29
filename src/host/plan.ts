@@ -44,7 +44,7 @@ import {
   type SessionEvent,
 } from './messages.ts'
 import { RESTORE_REPLIES } from './originals.ts'
-import type { CompressResult, PlanCandidate, PlanItem, PlanReply, PlanRequest } from '../shared/protocol.ts'
+import type { CompressRequest, CompressResult, PlanCandidate, PlanItem, PlanReply, PlanRequest } from '../shared/protocol.ts'
 
 /** What a plan pass needs of the engine client: `compress` for candidates, `plan` (protocol 3) for the moment itself. */
 export type PlanClient = Pick<EngineClient, 'compress'> & Partial<Pick<EngineClient, 'speaksV2' | 'speaksV3' | 'plan'>>
@@ -190,73 +190,83 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
   // candidates: an extract per cut item, longest first within the step's time budget; the rest stay `no_candidate` stubs
   const generation = session.surface.replaceGeneration
   const callId = (item: PlannedItem): string => item.message.toolCallId ?? item.message.source?.callId ?? ''
+  const sortedCuts = [...cuts].sort((a, b) => b.chars - a.chars)
+  type PreparedExtract =
+    | { kind: 'skip' }
+    | { kind: 'too_large' }
+    | { kind: 'ready'; key: string; sourceText: string; origin: number; request: CompressRequest }
+  const preparedByItem = new Map<PlannedItem, PreparedExtract>()
+  const prepareExtract = (item: PlannedItem): PreparedExtract => {
+    const existing = preparedByItem.get(item)
+    if (existing !== undefined) return existing
+    const finish = (value: PreparedExtract): PreparedExtract => {
+      preparedByItem.set(item, value)
+      return value
+    }
+    const key = itemKey(item.seq, item.chars)
+    const text = item.text
+    if (text === undefined || alreadyShortened(text) || hasSpillNotice(text)) return finish({ kind: 'skip' })
+    // The header above already carries it: no engine call is sent for a result past either limit.
+    if (codePointLength(text) > TOO_LARGE_CHARS || overWireCap({ text, query: '', preset: ENGINE_PRESET, anchorErrors: ANCHOR_ERRORS, redactSecrets: REDACT_SECRETS })) {
+      return finish({ kind: 'too_large' })
+    }
+    if (item.message.isError === true || item.message.source?.name === READ_TOOL) return finish({ kind: 'skip' })
+    if (pass.declined?.has(key)) return finish({ kind: 'skip' })
+    // a restored result stays in full for a few replies, then is an ordinary candidate again, from its original text
+    const sources = (item.event as unknown as { sourceEventSeqs?: number[] }).sourceEventSeqs
+    const cited = sources?.[0] === undefined ? undefined : session.eventAt(sources[0])
+    const citedText = cited?.type === 'tool/result' && cited.data.message ? textOnly(cited.data.message as Message) : undefined
+    const ours = sources?.[0] !== undefined && cited?.type === 'tool/result' && citedText !== undefined && !touchedByTameru(citedText)
+    if (ours && text.startsWith(KEPT_PREFIX)) return finish({ kind: 'skip' })
+    let sourceText = text
+    let origin = item.seq
+    if (ours && text.startsWith(RESTORED_PREFIX)) {
+      const replies = entries.filter(later => later.message.role === 'assistant' && later.seq > item.seq).length
+      if (replies < RESTORE_REPLIES) return finish({ kind: 'skip' })
+      sourceText = citedText!
+      origin = sources![0]!
+    }
+    if (codePointLength(sourceText) > TOO_LARGE_CHARS) return finish({ kind: 'too_large' })
+    const request: CompressRequest = {
+      text: sourceText,
+      query: buildQuery(lookup, item.index, callId(item)),
+      preset: ENGINE_PRESET,
+      anchorErrors: ANCHOR_ERRORS,
+      redactSecrets: REDACT_SECRETS,
+      queryParts: queryPartsFor(lookup, item.index, callId(item)),
+      deriveSelectorQuery: true,
+    }
+    // The pass budget is enforced inside the call too: the remaining milliseconds cap the in-flight deadline. A request the worker
+    // cannot hold (over its 16 MiB line cap) is never answered — the ordinary pass detects that and writes the read-original header
+    // instead of a miss; without the same check here, the plan wrote a stock stub with no `ref=`, so the model lost its only way back
+    // to the original. The cap is measured in BYTES on the FULL request (query parts included): a result under the 8M code-point limit
+    // can still be over 16 MiB of UTF-8, and query parts alone can push a request over the cap when the text does not.
+    if (overWireCap(request)) return finish({ kind: 'too_large' })
+    return finish({ kind: 'ready', key, sourceText, origin, request })
+  }
   // background extracts: the same candidates on the second worker (largest first); the fetch loop prefers what finished
   if (pass.bgClient && pass.extractCache) {
     const bg = pass.bgClient
     let fired = 0
-    for (const item of [...cuts].sort((a, b) => b.chars - a.chars)) {
+    for (const item of sortedCuts) {
       if (fired >= PRECOMPUTE_MAX) break
-      const key = itemKey(item.seq, item.chars)
-      const text = item.text
-      if (text === undefined || codePointLength(text) > TOO_LARGE_CHARS || alreadyShortened(text) || hasSpillNotice(text)) continue
-      if (item.message.isError === true || item.message.source?.name === READ_TOOL) continue
-      if (pass.extractCache.has(key) || pass.declined?.has(key)) continue
-      rememberExtract(pass.extractCache, key, bg.compress({
-        text,
-        query: buildQuery(lookup, item.index, callId(item)),
-        preset: ENGINE_PRESET,
-        anchorErrors: ANCHOR_ERRORS,
-        redactSecrets: REDACT_SECRETS,
-        queryParts: queryPartsFor(lookup, item.index, callId(item)),
-        deriveSelectorQuery: true,
-      }))
+      const prepared = prepareExtract(item)
+      if (prepared.kind !== 'ready' || pass.extractCache.has(prepared.key)) continue
+      rememberExtract(pass.extractCache, prepared.key, bg.compress(prepared.request))
       fired++
     }
   }
-  for (const item of [...cuts].sort((a, b) => b.chars - a.chars)) {
+  for (const item of sortedCuts) {
     if (Date.now() - started > PASS_BUDGET_MS || pass.signal?.aborted) break
     await (async () => {
-      const key = itemKey(item.seq, item.chars)
-      const text = item.text
-      if (text === undefined || alreadyShortened(text) || hasSpillNotice(text)) return
-      // The header above already carries it: no engine call is sent for a result past either limit.
-      if (codePointLength(text) > TOO_LARGE_CHARS || overWireCap({ text, query: '', preset: ENGINE_PRESET, anchorErrors: ANCHOR_ERRORS, redactSecrets: REDACT_SECRETS })) {
+      const prepared = prepareExtract(item)
+      if (prepared.kind === 'too_large') {
         item.ask = 'too_large'
         return
       }
-      if (item.message.isError === true || item.message.source?.name === READ_TOOL) return
-      if (pass.declined?.has(key)) return
-      // a restored result stays in full for a few replies, then is an ordinary candidate again, from its original text
-      const sources = (item.event as unknown as { sourceEventSeqs?: number[] }).sourceEventSeqs
-      const cited = sources?.[0] === undefined ? undefined : session.eventAt(sources[0])
-      const citedText = cited?.type === 'tool/result' && cited.data.message ? textOnly(cited.data.message as Message) : undefined
-      const ours = sources?.[0] !== undefined && cited?.type === 'tool/result' && citedText !== undefined && !touchedByTameru(citedText)
-      if (ours && text.startsWith(KEPT_PREFIX)) return
-      let sourceText = text
-      if (ours && text.startsWith(RESTORED_PREFIX)) {
-        const replies = entries.filter(later => later.message.role === 'assistant' && later.seq > item.seq).length
-        if (replies < RESTORE_REPLIES) return
-        sourceText = citedText!
-        item.origin = sources![0]!
-      }
-      const request = {
-        text: sourceText,
-        query: buildQuery(lookup, item.index, callId(item)),
-        preset: ENGINE_PRESET,
-        anchorErrors: ANCHOR_ERRORS,
-        redactSecrets: REDACT_SECRETS,
-        queryParts: queryPartsFor(lookup, item.index, callId(item)),
-        deriveSelectorQuery: true,
-      }
-      // The pass budget is enforced inside the call too: the remaining milliseconds cap the in-flight deadline. A request the worker
-      // cannot hold (over its 16 MiB line cap) is never answered — the ordinary pass detects that and writes the read-original header
-      // instead of a miss; without the same check here, the plan wrote a stock stub with no `ref=`, so the model lost its only way back
-      // to the original. The cap is measured in BYTES on the FULL request (query parts included): a result under the 8M code-point limit
-      // can still be over 16 MiB of UTF-8, and query parts alone can push a request over the cap when the text does not.
-      if (overWireCap(request)) {
-        item.ask = 'too_large'
-        return
-      }
+      if (prepared.kind !== 'ready') return
+      const { key, sourceText, origin, request } = prepared
+      item.origin = origin
       const cached = pass.extractCache?.get(key)
       let result = cached !== undefined ? await Promise.race([cached, new Promise<undefined>(done => setTimeout(done, remaining()))]) : undefined
       result ??= await client.compress(request, remaining())
