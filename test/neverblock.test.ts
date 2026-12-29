@@ -6,7 +6,9 @@ import { test } from 'node:test'
 import type { Message } from '../src/host/messages.ts'
 import { READ_TOOL, SHORTENED_PREFIX } from '../src/host/messages.ts'
 import { EngineClient } from '../src/host/engine-client.ts'
+import { planPass } from '../src/host/plan.ts'
 import { DEFAULT_SHORTEN, PASS_BUDGET_MS, TOO_LARGE_CHARS, shortenPass, type ShortenOptions } from '../src/host/shorten.ts'
+import { STOCK_PRUNE_DEFAULTS } from '../src/host/stub.ts'
 import { bigOutput, skip, world } from './helpers/harness.ts'
 
 const options: ShortenOptions = { ...DEFAULT_SHORTEN, protectRecent: 2, minResultChars: 6000 }
@@ -100,4 +102,35 @@ test('a step waits at most the pass budget on a sleeping worker', { skip, timeou
   await client.dispose()
   assert.ok(elapsed < PASS_BUDGET_MS + 800, `a sleeping worker is bounded by the budget: ${elapsed}ms`)
   assert.notEqual(outcome.kind, 'applied', 'nothing is written on misses')
+})
+
+test('a plan pass waits at most the pass budget when the worker hangs on plan', { skip, timeout: 30_000 }, async () => {
+  const w = await threeBig()
+  let planSent = false
+  const planSpawn = () => fakeWorker((parsed, worker) => {
+    if (parsed.op === 'version') {
+      worker.line({ id: parsed.id, ok: true, result: { engine_version: '1.10.0', protocol: 3, python: '3.12.0' } })
+    } else if (parsed.op === 'compress') {
+      worker.line({ id: parsed.id, ok: true, result: { text: 'short', confidence: 0.9, fail_open: false } })
+    } else if (parsed.op === 'plan') {
+      planSent = true
+      // `plan` never answers: must be bounded by the remaining pass budget, not `timeoutMs`.
+    }
+  })
+  const client = new EngineClient(planSpawn as never, { timeoutMs: 60_000, startupMs: 0 })
+  const t0 = Date.now()
+  const outcome = await planPass({
+    session: w.session,
+    meter: w.meter,
+    client,
+    header: undefined,
+    activationTokens: 1,
+    stockPruner: STOCK_PRUNE_DEFAULTS,
+    ev: { priceProfile: 'deepseek-v4-pro', strength: 'normal' },
+  })
+  const elapsed = Date.now() - t0
+  await client.dispose()
+  assert.equal(planSent, true, 'the pass reached the plan request')
+  assert.ok(elapsed < PASS_BUDGET_MS + 800, `a hung plan call is bounded by the budget: ${elapsed}ms`)
+  assert.notEqual(outcome.kind, 'applied', 'nothing is written when plan times out')
 })
