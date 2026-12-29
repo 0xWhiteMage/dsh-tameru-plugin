@@ -618,3 +618,44 @@ test('Reset overrides syncs Settings form inputs to updated effective values whe
   assert.equal(find(tree, alertNode), undefined)
   assert.equal(requireNode(tree, button('Apply')).props.disabled, true)
 })
+
+test('bar shows Not connected when polling fails after initial load and recovers when the Harness answers again', async t => {
+  let online = true
+  const okState = () => Response.json({
+    ok: true, live: true, python: '/python', engine: { state: 'idle' }, settings: { values: { shorten: true, minConfidence: 0.7 } },
+    pins: ['Keep the build log'], limits: { pins: 5, pinChars: 300 },
+    items: [{ ref: 7, tool: 'bash', label: 'npm test', state: 'shortened', onSurface: true, originalChars: 2000, shownChars: 200 }],
+  })
+  const { render } = await dock(t, request => assert.fail(`unexpected ${request.endpoint}`), () => {
+    if (!online) return Promise.reject(new TypeError('fetch failed'))
+    return okState()
+  })
+
+  const beforeDrop = render()
+  assert.equal(requireNode(beforeDrop, withClass('tameru-phrase')).props.title, '1 output shortened')
+  assert.ok(find(beforeDrop, withClass('tameru-star idle')), 'star is idle while connected')
+
+  online = false
+  t.mock.timers.tick(5000)
+  await setImmediate()
+  const dropped = render()
+  assert.equal(requireNode(dropped, withClass('tameru-phrase')).props.title, 'Not connected')
+  assert.ok(find(dropped, withClass('tameru-star problem')), 'star turns problem when disconnected')
+
+  // opening the details card while disconnected surfaces the notConnected problem message
+  requireNode(dropped, withClass('tameru-phrase')).props.onClick()
+  render()
+  await setImmediate()
+  const openCard = render()
+  const problemBanner = requireNode(openCard, withClass('tameru-line problem'))
+  assert.ok(find(problemBanner, node => node.type === 'span' && node.children.includes('Cannot reach Tameru. Your chat is unchanged. Retrying every few seconds.')))
+
+  // reconnecting clears Not connected and restores the live phrase and star tone
+  online = true
+  t.mock.timers.tick(2000)
+  await setImmediate()
+  const recovered = render()
+  assert.equal(requireNode(recovered, withClass('tameru-phrase')).props.title, '1 output shortened')
+  assert.ok(find(recovered, withClass('tameru-star idle')), 'star returns to idle after reconnecting')
+  assert.equal(find(recovered, withClass('tameru-line problem')), undefined, 'problem banner clears on reconnect')
+})

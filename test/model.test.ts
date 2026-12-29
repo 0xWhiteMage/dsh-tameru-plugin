@@ -87,6 +87,10 @@ test('one count behind everything: shortened and held in full are separate, and 
 test('the one phrase: the most important true thing wins; none claims a saving; raw errors never become the phrase', () => {
   assert.deepEqual(statusOf(null, false, false), { key: 'loading', tone: 'idle' })
   assert.deepEqual(statusOf(null, true, false), { key: 'notConnected', tone: 'problem' })
+  assert.deepEqual(statusOf(state(), true, false), { key: 'notConnected', tone: 'problem' }, 'a dropped connection outranks stale cached state')
+  assert.deepEqual(statusOf(state({ items: [{ ref: 3, state: 'shortened', onSurface: true }] }), true, false), { key: 'notConnected', tone: 'problem' }, 'a dropped connection outranks stale shortened counts')
+  assert.deepEqual(statusOf(state({ python: null, failure: 'boom' }), true, true), { key: 'notConnected', tone: 'problem' }, 'Not connected outranks every other status phrase')
+  assert.deepEqual(statusOf({ live: false }, true, false), { key: 'notConnected', tone: 'problem' }, 'Not connected outranks a stale non-live state')
   assert.equal(statusOf({ live: false }, false, false).key, 'idle')
   assert.deepEqual(statusOf(state({ python: null }), false, false), { key: 'notRunning', tone: 'problem' })
   assert.deepEqual(statusOf(state({ engine: { state: 'disabled' } }), false, false), { key: 'notRunningRetrying', tone: 'problem' })

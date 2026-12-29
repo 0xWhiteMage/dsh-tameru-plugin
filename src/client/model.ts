@@ -110,7 +110,8 @@ export function groupsOf(state: Json | null): { shortened: Json[]; kept: Json[] 
 
 /** The one phrase on the bar: the most important true thing wins. Never a claim about money or tokens saved, never raw error text. */
 export function statusOf(state: Json | null, failed: boolean, problem: boolean): Status {
-  if (!state) return failed ? { key: 'notConnected', tone: 'problem' } : { key: 'loading', tone: 'idle' }
+  if (failed) return { key: 'notConnected', tone: 'problem' }
+  if (!state) return { key: 'loading', tone: 'idle' }
   if (state.live === false) return { key: 'idle', tone: 'idle' }
   if (!state.python) return { key: 'notRunning', tone: 'problem' }
   if (state.engine?.state === 'disabled') return { key: 'notRunningRetrying', tone: 'problem' }
