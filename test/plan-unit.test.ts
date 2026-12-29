@@ -6,7 +6,7 @@ import { planPass, type PlanClient, type PlanPassContext } from '../src/host/pla
 import { RESTORE_REPLIES } from '../src/host/originals.ts'
 import { STOCK_PRUNE_DEFAULTS } from '../src/host/stub.ts'
 import { KEPT_PREFIX, RESTORED_PREFIX, type Message, type SessionEvent } from '../src/host/messages.ts'
-import { itemKey, type SessionLike } from '../src/host/shorten.ts'
+import { PASS_BUDGET_MS, itemKey, setPassBudgetMs, type SessionLike } from '../src/host/shorten.ts'
 import { fromWireResult, type CompressResult } from '../src/shared/protocol.ts'
 
 type LogEvent = SessionEvent & { sourceEventSeqs?: number[] }
@@ -427,4 +427,42 @@ test('bgClient still precomputes ordinary tool output whose own text begins with
   const outcome = await planPass(ctx)
   assert.equal(outcome.kind, 'applied')
   assert.deepEqual(bgInputs, [forged], 'an ordinary tool result without sourceEventSeqs is still precomputed as-is')
+})
+
+test('planPass passes the remaining pass budget to client.plan', async () => {
+  const { ctx } = planWorld()
+  let receivedCap: number | undefined
+  ctx.client.plan = async (request, maxMs?: number) => {
+    receivedCap = maxMs
+    return {
+      event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+      actions: request.items.map(item => ({ id: item.id, event: 'trigger', action: 'stub' as const, reason: 'for_test', pHat: null, V: null, L: null })),
+      predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+    }
+  }
+  const outcome = await planPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  assert.ok(receivedCap !== undefined && receivedCap > 0 && receivedCap <= PASS_BUDGET_MS, `plan cap ${receivedCap} within (0, ${PASS_BUDGET_MS}]`)
+})
+
+test('planPass skips client.plan when the pass budget is already exhausted', async () => {
+  const { ctx } = planWorld()
+  const prevBudget = PASS_BUDGET_MS
+  let planCalled = false
+  ctx.client.compress = async () => {
+    await new Promise(resolve => setTimeout(resolve, 25))
+    return undefined
+  }
+  ctx.client.plan = async () => {
+    planCalled = true
+    return undefined
+  }
+  setPassBudgetMs(5)
+  try {
+    const outcome = await planPass(ctx)
+    assert.equal(planCalled, false, 'client.plan must not be called once PASS_BUDGET_MS is exhausted')
+    assert.deepEqual(outcome, { kind: 'skipped', reason: 'over_budget' })
+  } finally {
+    setPassBudgetMs(prevBudget)
+  }
 })

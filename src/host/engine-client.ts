@@ -188,12 +188,20 @@ export class EngineClient {
    * A `plan` request (protocol 3): the pure planner over the items the host describes. `undefined` when the worker
    * cannot answer — the caller treats that like every other engine miss (leave everything as it is).
    */
-  async plan(request: PlanRequest): Promise<PlanReply | undefined> {
-    if (!(await this.speaksV3())) {
-      this.note('no_protocol_3', false)
+  async plan(request: PlanRequest, maxMs?: number): Promise<PlanReply | undefined> {
+    // a caller may cap the WHOLE call (`maxMs`, the pass's remaining budget), protocol probe and worker startup included
+    if (maxMs !== undefined && maxMs <= 0) return undefined
+    const started = Date.now()
+    const left = (): number | undefined => maxMs === undefined ? undefined : Math.max(0, maxMs - (Date.now() - started))
+    if (!(await this.speaksV3(left()))) {
+      const remaining = left()
+      if (remaining !== undefined && remaining <= 0) return undefined
+      if (this.version !== undefined || maxMs === undefined) this.note('no_protocol_3', false)
       return undefined
     }
-    const reply = await this.call(id => planToWire(id, request))
+    const remaining = left()
+    if (remaining !== undefined && remaining <= 0) return undefined
+    const reply = await this.call(id => planToWire(id, request), 0, remaining)
     const result = reply?.ok === true ? (reply.result as Record<string, unknown> | undefined) : undefined
     if (reply && reply.ok !== true) this.note(typeof reply.error === 'string' ? reply.error : 'error_reply', false)
     return result ? fromWirePlan(result) : undefined

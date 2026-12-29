@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { EngineClient, type WorkerProcess } from '../src/host/engine-client.ts'
-import { fromWireResult } from '../src/shared/protocol.ts'
+import { fromWireResult, type PlanRequest } from '../src/shared/protocol.ts'
 
 /** A scripted worker: `reply(request)` decides what comes back (a string line), or nothing to stay silent. */
 function fake(reply: (request: any, push: (line: string) => void) => void = () => {}): { process: WorkerProcess; killed: () => boolean; die: () => void; sent: any[] } {
@@ -339,4 +339,85 @@ test('schema 5 screened results survive wire decoding', () => {
   })
   assert.equal(decoded?.screened, true)
   assert.equal(decoded?.failOpen, false)
+})
+
+const minimalPlanRequest: PlanRequest = {
+  event: 'trigger',
+  hostMode: 'prune',
+  promptTokens: 1000,
+  triggerTokens: 500,
+  items: [],
+  cache: { warm: false, nEff: 10 },
+  policy: {
+    maxRisk: 'high',
+    allowSanitized: false,
+    minSavedRatio: 0,
+    minTokensSaved: 1,
+    ev: { priceProfile: 'deepseek-v4-pro', lossProfile: 'replay-2026-11-21', strength: 'normal' },
+  },
+  stepsSinceLastAct: null,
+  K: 3,
+  H: 0,
+}
+
+test('plan returns undefined immediately when maxMs <= 0 without spawning a worker', async () => {
+  let starts = 0
+  const client = new EngineClient(() => (starts++, fake().process), { timeoutMs: 1000, startupMs: 0 })
+  assert.equal(await client.plan(minimalPlanRequest, 0), undefined)
+  assert.equal(await client.plan(minimalPlanRequest, -10), undefined)
+  assert.equal(starts, 0, 'no worker is spawned when the budget is already spent')
+  assert.equal(client.status().lastError, undefined, 'budget exhaustion does not record no_protocol_3')
+  await client.dispose()
+})
+
+test('plan honors maxMs as a hard cap, startup grace and protocol probe included', async () => {
+  const worker = fake()
+  const client = new EngineClient(() => worker.process, { timeoutMs: 1000, startupMs: 300 })
+  const started = Date.now()
+  assert.equal(await client.plan(minimalPlanRequest, 30), undefined)
+  assert.ok(Date.now() - started < 250, `startup grace must not extend a hard cap: ${Date.now() - started}ms`)
+  assert.equal(worker.killed(), true)
+  assert.deepEqual(worker.sent.map(request => request.op), ['version'], 'the protocol probe is inside the cap too')
+  assert.equal(client.status().lastError, 'timeout', 'timeout error is preserved rather than overwritten with no_protocol_3')
+  await client.dispose()
+})
+
+test('plan honors maxMs on the plan request itself after a fast protocol probe', async () => {
+  const worker = fake((request, push) => {
+    if (request.op === 'version') push(ok(request.id, { engine_version: '1.10.0', protocol: 3, python: '3.12.0' }))
+  })
+  const client = new EngineClient(() => worker.process, { timeoutMs: 1000, startupMs: 0 })
+  const started = Date.now()
+  assert.equal(await client.plan(minimalPlanRequest, 40), undefined)
+  assert.ok(Date.now() - started < 250, `plan call must not outrun maxMs: ${Date.now() - started}ms`)
+  assert.equal(worker.killed(), true)
+  assert.deepEqual(worker.sent.map(request => request.op), ['version', 'plan'])
+  assert.equal(client.status().lastError, 'timeout')
+  await client.dispose()
+})
+
+test('a capped plan call counts time queued behind another request', async () => {
+  let first = true
+  let answerFirst: () => void = () => {}
+  const worker = fake((request, push) => {
+    if (request.op !== 'version') return
+    const answer = () => push(ok(request.id, { engine_version: '1.10.0', protocol: 3, python: '3.12.0' }))
+    if (first) {
+      first = false
+      answerFirst = answer
+    } else answer()
+  })
+  const client = new EngineClient(() => worker.process, { timeoutMs: 1000, startupMs: 0 })
+  const slow = client.probe()
+  await new Promise(resolve => setTimeout(resolve, 5))
+  const started = Date.now()
+  const capped = client.plan(minimalPlanRequest, 120)
+  await new Promise(resolve => setTimeout(resolve, 80))
+  answerFirst()
+  assert.equal((await slow)?.protocol, 3)
+  assert.equal(await capped, undefined)
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 170, `queue time counts against the cap: ${elapsed}ms`)
+  assert.ok(worker.sent.some(request => request.op === 'plan'), 'the capped plan request did start after the queue')
+  await client.dispose()
 })

@@ -255,7 +255,7 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
     }
   }
   for (const item of sortedCuts) {
-    if (Date.now() - started > PASS_BUDGET_MS || pass.signal?.aborted) break
+    if (remaining() <= 0 || pass.signal?.aborted) break
     await (async () => {
       const prepared = prepareExtract(item)
       if (prepared.kind === 'too_large') {
@@ -363,8 +363,10 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
     K: PLAN_K,
     H: 0,
   }
-  const reply: PlanReply | undefined = await client.plan?.(request)
-  if (reply === undefined) return { kind: 'skipped', reason: 'engine_unavailable' }
+  const planBudget = remaining()
+  if (planBudget <= 0) return { kind: 'skipped', reason: 'over_budget' }
+  const reply: PlanReply | undefined = await client.plan?.(request, planBudget)
+  if (reply === undefined) return { kind: 'skipped', reason: remaining() <= 0 ? 'over_budget' : 'engine_unavailable' }
   if (!reply.acted) {
     note(`gate:${reply.gate}`)
     return { kind: 'skipped', reason: 'no_candidates' }
