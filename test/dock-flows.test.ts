@@ -76,7 +76,7 @@ const button = (label: string) => (node: Element) => node.type === 'button' && n
 function mount(cleanups: Cleanup, element: Element) {
   const slots: Array<{ value?: any; deps?: unknown[]; cleanup?: () => void }> = []
   cleanups.push(() => { for (const slot of slots.reverse()) slot.cleanup?.() })
-  return () => {
+  return (props = element.props) => {
     let index = 0
     const effects: Array<() => void> = []
     const compare = (deps: unknown[]) => {
@@ -109,7 +109,7 @@ function mount(cleanups: Cleanup, element: Element) {
     }
     assert.equal(typeof element.type, 'function')
     let tree: Element
-    try { tree = (element.type as View)(element.props) } finally { delete runtime.hooks }
+    try { tree = (element.type as View)(props) } finally { delete runtime.hooks }
     const anchor = find(tree, withClass('tameru-bar'))
     if (anchor) anchor.props.ref.current = { getBoundingClientRect: () => ({ top: 500, width: 600, right: 800 }) }
     for (const effect of effects) effect()
@@ -126,7 +126,11 @@ function fakeGlobal(cleanups: Cleanup, name: string, value: unknown) {
   })
 }
 
-async function dock(t: TestContext, respond: (request: RequestBody) => Response | Promise<Response>) {
+async function dock(
+  t: TestContext,
+  respond: (request: RequestBody) => Response | Promise<Response>,
+  effective: Record<string, unknown> = { shorten: true, channel: 'stable', policy: 'every-step', minConfidence: 0.7 },
+) {
   const cleanups: Cleanup = []
   t.after(() => { for (const cleanup of cleanups.reverse()) cleanup() })
   const actions: RequestBody[] = []
@@ -141,7 +145,9 @@ async function dock(t: TestContext, respond: (request: RequestBody) => Response 
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     const request = JSON.parse(String(init.body)) as RequestBody
     if (request.endpoint === 'state') return Response.json({
-      ok: true, live: true, python: '/python', engine: { state: 'idle' }, settings: { values: { shorten: true, minConfidence: 0.7 } },
+      ok: true, live: true, python: '/python', engine: { state: 'idle' },
+      settings: { values: { shorten: true, minConfidence: 0.7 } },
+      effective: { ...effective },
       pins, limits: { pins: 5, pinChars: 300 },
       items: [{ ref: 7, tool: 'bash', label: 'npm test', state: 'shortened', onSurface: true, originalChars: 2000, shownChars: 200 }],
     })
@@ -257,4 +263,100 @@ test('pin input ignores both IME Enter forms, then submits the finished line and
     { endpoint: 'unpin', payload: { sessionId: 'chat', position: 1 } },
     { endpoint: 'restore-pin', payload: { sessionId: 'chat', text: 'Keep the build log', position: 1 } },
   ])
+})
+
+async function openSettings(
+  t: TestContext,
+  respond: (request: RequestBody) => Response | Promise<Response>,
+  effective?: Record<string, unknown>,
+) {
+  const { actions, render, mountView } = await dock(t, respond, effective)
+  requireNode(render(), withId('tameru-launch-results')).props.onClick()
+  render()
+  requireNode(render(), withId('tameru-tab-settings')).props.onClick()
+  const settingsNode = () => requireNode(requireNode(render(), withId('tameru-card')), node => typeof node.type === 'function' && typeof node.props.send === 'function')
+  const renderSettings = mountView(settingsNode())
+  const syncSettings = () => renderSettings(settingsNode().props)
+  return { actions, renderSettings: syncSettings }
+}
+
+const checkbox = (node: Element) => node.type === 'input' && node.props.type === 'checkbox'
+const alertNode = (node: Element) => node.props.role === 'alert'
+
+test('Reset overrides clears dirty and invalid Settings form inputs even when effective values are unchanged', async t => {
+  const { actions, renderSettings } = await openSettings(t, request => {
+    assert.equal(request.endpoint, 'settings')
+    return Response.json({ ok: true })
+  })
+
+  // Dirty valid edits across all controls
+  requireNode(renderSettings(), checkbox).props.onChange({ target: { checked: false } })
+  requireNode(renderSettings(), button('beta')).props.onClick()
+  requireNode(renderSettings(), button('plan')).props.onClick()
+  requireNode(renderSettings(), withClass('tameru-gateinput')).props.onChange({ target: { value: '0.5' } })
+  let tree = renderSettings()
+  assert.equal(requireNode(tree, button('Apply')).props.disabled, false)
+
+  requireNode(tree, button('Reset overrides')).props.onClick()
+  await setImmediate()
+  tree = renderSettings()
+  assert.equal(requireNode(tree, checkbox).props.checked, true)
+  assert.equal(requireNode(tree, button('stable')).props['aria-pressed'], true)
+  assert.equal(requireNode(tree, button('every-step')).props['aria-pressed'], true)
+  assert.equal(requireNode(tree, withClass('tameru-gateinput')).props.value, '0.7')
+  assert.equal(requireNode(tree, button('Apply')).props.disabled, true)
+  assert.equal(find(tree, alertNode), undefined)
+
+  // Dirty invalid input showing error alert
+  requireNode(tree, withClass('tameru-gateinput')).props.onChange({ target: { value: '2.5' } })
+  tree = renderSettings()
+  assert.ok(find(tree, alertNode))
+  assert.equal(requireNode(tree, button('Apply')).props.disabled, true)
+
+  requireNode(tree, button('Reset overrides')).props.onClick()
+  await setImmediate()
+  tree = renderSettings()
+  assert.equal(requireNode(tree, withClass('tameru-gateinput')).props.value, '0.7')
+  assert.equal(find(tree, alertNode), undefined)
+  assert.equal(requireNode(tree, button('Apply')).props.disabled, true)
+
+  assert.deepEqual(actions, [
+    { endpoint: 'settings', payload: { patch: { shorten: null, channel: null, policy: null, minConfidence: null } } },
+    { endpoint: 'settings', payload: { patch: { shorten: null, channel: null, policy: null, minConfidence: null } } },
+  ])
+})
+
+test('Reset overrides preserves dirty Settings form inputs when the reset request fails', async t => {
+  const { renderSettings } = await openSettings(t, () => Response.json({ ok: false, error: 'disk unavailable' }))
+  requireNode(renderSettings(), withClass('tameru-gateinput')).props.onChange({ target: { value: '2.5' } })
+  let tree = renderSettings()
+  assert.ok(find(tree, alertNode))
+
+  requireNode(tree, button('Reset overrides')).props.onClick()
+  await setImmediate()
+  tree = renderSettings()
+  assert.equal(requireNode(tree, withClass('tameru-gateinput')).props.value, '2.5')
+  assert.ok(find(tree, alertNode))
+})
+
+test('Reset overrides syncs Settings form inputs to updated effective values when overrides were cleared', async t => {
+  const effective: Record<string, unknown> = { shorten: false, channel: 'beta', policy: 'plan', minConfidence: 0.5 }
+  const { renderSettings } = await openSettings(t, () => {
+    Object.assign(effective, { shorten: true, channel: 'stable', policy: 'every-step', minConfidence: 0.7 })
+    return Response.json({ ok: true })
+  }, effective)
+  requireNode(renderSettings(), withClass('tameru-gateinput')).props.onChange({ target: { value: '2.5' } })
+  let tree = renderSettings()
+  assert.ok(find(tree, alertNode))
+
+  requireNode(tree, button('Reset overrides')).props.onClick()
+  await setImmediate()
+  renderSettings()
+  tree = renderSettings()
+  assert.equal(requireNode(tree, checkbox).props.checked, true)
+  assert.equal(requireNode(tree, button('stable')).props['aria-pressed'], true)
+  assert.equal(requireNode(tree, button('every-step')).props['aria-pressed'], true)
+  assert.equal(requireNode(tree, withClass('tameru-gateinput')).props.value, '0.7')
+  assert.equal(find(tree, alertNode), undefined)
+  assert.equal(requireNode(tree, button('Apply')).props.disabled, true)
 })
