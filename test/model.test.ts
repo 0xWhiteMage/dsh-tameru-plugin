@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinChars, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
+import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinChars, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, switchChannel, writeTab } from '../src/client/model.ts'
 
 const state = (extra: Record<string, unknown> = {}) => ({
   live: true,
@@ -147,4 +147,31 @@ test('a channel switch writes every displayed strength setting, while other edit
   assert.deepEqual(settingsPatch(stable, { ...stable, channel: 'beta' }), { shorten: true, channel: 'beta', policy: 'every-step', minConfidence: 0.7 }, 'the applied beta configuration is the one the controls displayed')
   assert.deepEqual(settingsPatch(stable, { ...stable, gate: 0.62 }), { minConfidence: 0.62 })
   assert.deepEqual(settingsPatch(stable, stable), {})
+  const beta = { shorten: true, channel: 'beta', policy: 'plan', gate: 0.55 }
+  assert.deepEqual(settingsPatch(beta, { ...beta, channel: 'stable' }), { shorten: true, channel: 'stable', policy: 'every-step', minConfidence: 0.55 }, 'switching to stable never persists a beta-only policy')
+})
+
+test('switching channel to stable resets beta-only policies and restores an unset beta gate without clobbering stored or edited gates', () => {
+  const betaDefault = { shorten: true, channel: 'beta', policy: 'at-trigger', gate: 0 }
+  assert.deepEqual(
+    switchChannel(betaDefault, 'stable', betaDefault, 0.7),
+    { shorten: true, channel: 'stable', policy: 'every-step', gate: 0.7 },
+    'unset beta at-trigger default gate 0 restores to the stable/stored gate',
+  )
+  assert.deepEqual(
+    switchChannel(betaDefault, 'stable', betaDefault, 0),
+    { shorten: true, channel: 'stable', policy: 'every-step', gate: 0 },
+    'an explicitly stored 0 gate is preserved on stable',
+  )
+  assert.deepEqual(
+    switchChannel({ ...betaDefault, gate: 0.42 }, 'stable', betaDefault, 0.7),
+    { shorten: true, channel: 'stable', policy: 'every-step', gate: 0.42 },
+    'a manually edited gate is not overwritten on channel switch',
+  )
+  for (const policy of ['hybrid', 'plan']) {
+    const beta = { shorten: true, channel: 'beta', policy, gate: 0.55 }
+    assert.deepEqual(switchChannel(beta, 'stable', beta, 0.55), { shorten: true, channel: 'stable', policy: 'every-step', gate: 0.55 })
+  }
+  const stable = { shorten: true, channel: 'stable', policy: 'every-step', gate: 0.7 }
+  assert.deepEqual(switchChannel(stable, 'beta', stable, 0.7), { shorten: true, channel: 'beta', policy: 'every-step', gate: 0.7 })
 })
