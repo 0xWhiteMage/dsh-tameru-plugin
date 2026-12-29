@@ -211,19 +211,38 @@ function Viewer({ item, sessionId, t, act, notice, problem, onBack, onClose }: {
   const [pages, setPages] = useState<Json[]>([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
-  const sideRef = useRef(side)
-  sideRef.current = side
+  const requestRef = useRef(0)
   const fetchPage = useCallback((offset: number, replace: boolean) => {
-    const which = side
+    const id = ++requestRef.current
     setLoading(true)
-    return call('view', { sessionId, ref: item.ref, which, offset }).then(
-      r => { if (sideRef.current !== which) return; if (r.ok) { setError(''); setPages(replace ? [r] : previous => [...previous, r]) } else setError(r.error); setLoading(false) },
-      () => { if (sideRef.current !== which) return; setError(t.unreachable); setLoading(false) },
+    if (replace) { setPages([]); setError('') }
+    return call('view', { sessionId, ref: item.ref, which: side, offset }).then(
+      r => {
+        if (requestRef.current !== id) return
+        if (r.ok) { setError(''); setPages(replace ? [r] : previous => [...previous, r]) }
+        else { if (replace) setPages([]); setError(r.error) }
+        setLoading(false)
+      },
+      () => {
+        if (requestRef.current !== id) return
+        if (replace) setPages([])
+        setError(t.unreachable)
+        setLoading(false)
+      },
     )
   }, [sessionId, item.ref, side, t.unreachable])
   useEffect(() => { void fetchPage(0, true) }, [fetchPage, item.state])
+  useEffect(() => () => { requestRef.current += 1 }, [])
   useEffect(() => { document.getElementById('tameru-back')?.focus() }, [])
-  const choose = (next: 'shown' | 'original') => { lastSide = next; setSide(next) }
+  const choose = (next: 'shown' | 'original') => {
+    lastSide = next
+    if (next === side) return
+    requestRef.current += 1
+    setPages([])
+    setError('')
+    setLoading(true)
+    setSide(next)
+  }
   const last = pages[pages.length - 1]
   const text = pages.map(page => page.text).join('')
   return h(Fragment, null,
