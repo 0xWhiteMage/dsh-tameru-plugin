@@ -126,11 +126,11 @@ function fakeGlobal(cleanups: Cleanup, name: string, value: unknown) {
   })
 }
 
-async function dock(t: TestContext, respond: (request: RequestBody) => Response | Promise<Response>, stateExtra: Record<string, unknown> = {}) {
+async function dock(t: TestContext, respond: (request: RequestBody) => Response | Promise<Response>, stateExtra: Record<string, unknown> = {}, initialPins: string[] = ['Keep the build log']) {
   const cleanups: Cleanup = []
   t.after(() => { for (const cleanup of cleanups.reverse()) cleanup() })
   const actions: RequestBody[] = []
-  let pins = ['Keep the build log']
+  let pins = [...initialPins]
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
   fakeGlobal(cleanups, 'document', {
     documentElement: { lang: 'en' }, body: {}, hidden: false,
@@ -323,4 +323,43 @@ test('switching channel from beta to stable keeps an explicitly stored gate whil
       ])
     })
   }
+})
+
+async function openPins(t: TestContext, pins: string[]) {
+  const { actions, render, mountView } = await dock(t, request => assert.fail(`unexpected ${request.endpoint}`), {}, pins)
+  requireNode(render(), withId('tameru-launch-pins')).props.onClick()
+  render()
+  const view = () => requireNode(render(), node => typeof node.props.refresh === 'function')
+  const element = view()
+  const renderPins = mountView(element)
+  const list = () => { Object.assign(element.props, view().props); return renderPins() }
+  const trash = (pin: string) => requireNode(list(), node => typeof node.type === 'function' && node.props.label === `Removed: ${pin}`).props
+  return { actions, list, trash }
+}
+
+test('remove and Undo are locked until the renumbered pin list is shown', async t => {
+  const { actions, list, trash } = await openPins(t, ['First', 'Second', 'Third'])
+  trash('First').onClick({ detail: 1 })
+  trash('First').onClick({ detail: 1 })
+  trash('Second').onClick({ detail: 1 })
+  await setImmediate()
+  assert.deepEqual(actions, [{ endpoint: 'unpin', payload: { sessionId: 'chat', position: 1 } }])
+  assert.equal(trash('Second').disabled, false)
+  trash('Second').onClick({ detail: 1 })
+  assert.equal(trash('Second').disabled, true)
+  assert.equal(requireNode(list(), button('Undo')).props.disabled, true)
+  await setImmediate()
+  assert.equal(requireNode(list(), button('Undo')).props.disabled, false)
+  assert.equal(trash('Third').disabled, false)
+  assert.equal(actions.length, 2)
+})
+
+test('the second click of a double-click does not remove the pin that moved up under the pointer', async t => {
+  const { actions, trash } = await openPins(t, ['First', 'Second'])
+  trash('First').onClick({ detail: 1 })
+  await setImmediate()
+  trash('Second').onClick({ detail: 2 })
+  await setImmediate()
+  assert.deepEqual(actions, [{ endpoint: 'unpin', payload: { sessionId: 'chat', position: 1 } }])
+  assert.equal(trash('Second').disabled, false)
 })

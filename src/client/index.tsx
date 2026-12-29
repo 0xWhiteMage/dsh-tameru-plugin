@@ -173,7 +173,7 @@ async function call(endpoint: string, payload: Json, signal?: AbortSignal): Prom
 /** Which side of the viewer was last chosen: remembered for the session, so a reader of originals reaches them in one click. */
 let lastSide: 'shown' | 'original' = 'shown'
 
-function IconButton(props: { icon: any; label: string; tip?: string; id?: string; disabled?: boolean; onClick: () => void }) {
+function IconButton(props: { icon: any; label: string; tip?: string; id?: string; disabled?: boolean; onClick: (e: any) => void }) {
   return h(Tip, { label: props.tip ?? props.label },
     h('button', { type: 'button', id: props.id, className: 'tameru-ib', 'aria-label': props.label, disabled: props.disabled, onClick: props.onClick }, h(Icon, { name: props.icon })))
 }
@@ -243,7 +243,7 @@ function Viewer({ item, sessionId, t, act, notice, problem, onBack, onClose }: {
       last && last.end < last.total ? h('button', { type: 'button', className: 'tameru-more', disabled: loading, onClick: () => void fetchPage(last.end, false) }, t.loadMore) : null))
 }
 
-function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessionId: string; refresh: () => void; t: Copy; onProblem: (raw: string) => void }) {
+function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessionId: string; refresh: () => Promise<void>; t: Copy; onProblem: (raw: string) => void }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [removed, setRemoved] = useState<{ text: string; position: number } | null>(null)
@@ -258,7 +258,7 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
     setBusy(true)
     const r = await call('pin', { sessionId, text: value }).catch(() => ({ ok: false, error: t.unreachable }))
     setBusy(false)
-    if (r.ok) { refresh(); return true }
+    if (r.ok) { void refresh(); return true }
     onProblem(String(r.error))
     return false
   }
@@ -266,18 +266,23 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
     if (busy) return
     setBusy(true)
     const r = await call('restore-pin', { sessionId, text: value.text, position: value.position }).catch(() => ({ ok: false, error: t.unreachable }))
+    if (r.ok) await refresh()
+    else onProblem(String(r.error))
     setBusy(false)
-    if (r.ok) { refresh(); return }
-    onProblem(String(r.error))
   }
   const chars = pinChars(text)
   const over = max !== undefined && chars > max
   const submit = async () => { if (!over && await add(text)) { setText(''); document.getElementById('tameru-pin-input')?.focus() } }
 
+  // removing goes by position, so it stays locked until the renumbered list is on screen
   const remove = async (position: number, value: string) => {
+    if (busy) return
+    setBusy(true)
     const r = await call('unpin', { sessionId, position }).catch(() => ({ ok: false, error: t.unreachable }))
-    if (!r.ok) { onProblem(String(r.error)); return }
-    refresh()
+    if (r.ok) await refresh()
+    else onProblem(String(r.error))
+    setBusy(false)
+    if (!r.ok) return
     setRemoved({ text: value, position })
     clearTimeout(undoTimer.current)
     undoTimer.current = setTimeout(() => setRemoved(null), UNDO_MS)
@@ -286,8 +291,10 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
   useEffect(() => { document.getElementById('tameru-pin-input')?.focus(); return () => clearTimeout(undoTimer.current) }, [])
   return h(Fragment, null,
     pins.length === 0 ? h('div', { className: 'tameru-line' }, t.pinsEmpty) : pins.map(({ text: pin, position }) =>
-      h('div', { className: 'tameru-pin', key: `${position}:${pin}` }, h('span', { title: pin }, pin), h(IconButton, { icon: 'trash', label: `${t.removed}: ${pin}`, tip: t.removed, onClick: () => void remove(position, pin) }))),
-    removed !== null ? h('div', { className: 'tameru-undo', role: 'status' }, t.removed, h('button', { type: 'button', onClick: () => { const value = removed; setRemoved(null); void restore(value) } }, t.undo)) : null,
+      h('div', { className: 'tameru-pin', key: `${position}:${pin}` }, h('span', { title: pin }, pin), h(IconButton, { icon: 'trash', label: `${t.removed}: ${pin}`, tip: t.removed, disabled: busy,
+        // the next pin moves up under the pointer, so the second click of a double-click would land on it
+        onClick: e => { if (!(e?.detail > 1)) void remove(position, pin) } }))),
+    removed !== null ? h('div', { className: 'tameru-undo', role: 'status' }, t.removed, h('button', { type: 'button', disabled: busy, onClick: () => { const value = removed; setRemoved(null); void restore(value) } }, t.undo)) : null,
     full ? h('div', { className: 'tameru-line' }, t.pinsLimit(pins.length, limit!))
       : h('div', { className: 'tameru-add' },
           h('input', { id: 'tameru-pin-input', type: 'text', value: text, placeholder: t.pinPlaceholder, 'aria-label': t.pinPlaceholder, onChange: (e: any) => setText(e.target.value),
@@ -597,7 +604,7 @@ function Bar(props: Json) {
                 problemLine,
                 tab === 'settings'
                   ? (live && state!.effective ? h(Settings, { state, t, send }) : null)
-                  : tab === 'pins' && live ? h(Pins, { state, sessionId: sessionId!, refresh: () => void load(undefined, true), t, onProblem: raw => setProblem({ kind: 'pins', raw }) })
+                  : tab === 'pins' && live ? h(Pins, { state, sessionId: sessionId!, refresh: () => load(undefined, true), t, onProblem: raw => setProblem({ kind: 'pins', raw }) })
                     : h(Fragment, null, notice ? h('div', { className: 'tameru-line', role: 'status' }, notice) : null, results,
                         live && state!.effective ? h('div', { className: 'tameru-line tameru-effective' }, t.effectiveLine(state!.effective)) : null))))),
     document.body) : null
