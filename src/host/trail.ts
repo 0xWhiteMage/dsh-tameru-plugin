@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { TRAIL_NOTE_PREFIX, contentBlocks, showHidden, textOnly, withoutHidden, type Message } from './messages.ts'
+import { RECOGNISED_SECRET_SHAPES } from './pins.ts'
 import type { SessionLike } from './shorten.ts'
 
 /**
@@ -19,9 +20,10 @@ const PASSWORD_SCAN_CHARS = 4000
 const REDACTED = '[redacted]'
 const SHORT_PASSWORD = /(?:^|[\s\"'])-p\s*\S/
 const ZIP_PASSWORD = /(?:^|[\s\"'])-P\s*\S/
-const URL_PASSWORD = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/i
-const GENERIC_CREDENTIAL_FLAG = /(?:^|\s)--[a-z0-9_-]*(?:password|passwd|token|secret|api[-_]?key)(?:=|\s+\S)/i
-const CREDENTIAL_ASSIGNMENT = /(?:^|\s)(?:export\s+)?[A-Za-z0-9_]*(?:password|passwd|passphrase|secret|token|api[_-]?key)[A-Za-z0-9_]*\s*=\s*\S+/i
+const URL_PASSWORD = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:[^\s/@]+@/i
+const GENERIC_CREDENTIAL_FLAG = /(?:^|\s)--?[a-z0-9_-]*(?:password|passwd|passphrase|token|secret|api[-_]?key|access[-_]?key)(?:[=:]|\s+\S)/i
+// The name may follow any separator (`$env:TOKEN=`, `;TOKEN=`, `?api_key=`, `:_authToken=`), but not a hyphen, so `--max-tokens=500` stays.
+const CREDENTIAL_ASSIGNMENT = /(?:^|[^A-Za-z0-9_-]|\s-)[A-Za-z0-9_]*(?:password|passwd|passphrase|secret|token|api[_-]?key)[A-Za-z0-9_]*\s*=\s*\S+/i
 const CREDENTIAL_HEADER = /\b(?:proxy-authorization|authorization|x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key|functions[-_]key|subscription[-_]key)\s*:\s*[\"']?[^\s\"']/i
 
 /** True when a command line carries a recognisable credential. Detection is deliberately conservative: a rare look-alike is redacted
@@ -36,7 +38,12 @@ function credentialShapeIn(line: string): boolean {
   if (/\bopenssl(?:\.exe)?\b/.test(lower) && /(?:^|\s)-pass(?:in|out)?\s+pass:\S/.test(line)) return true
   if (/\bcurl(?:\.exe)?\b/.test(lower) && /(?:^|\s)(?:-u\s*\S|--user(?:=|\s+\S))/.test(line)) return true
   if (/\b(?:docker|podman)(?:\.exe)?\b[^\n;|&]*\blogin\b/.test(lower) && (SHORT_PASSWORD.test(line) || /(?:^|\s)--password(?:=|\s+\S)/.test(line))) return true
-  return GENERIC_CREDENTIAL_FLAG.test(line) || CREDENTIAL_ASSIGNMENT.test(line) || URL_PASSWORD.test(line)
+  return GENERIC_CREDENTIAL_FLAG.test(line) || credentialInText(line)
+}
+
+/** The credential shapes that need no command around them, so a path or URL argument is screened with them as well. */
+function credentialInText(line: string): boolean {
+  return CREDENTIAL_ASSIGNMENT.test(line) || URL_PASSWORD.test(line) || RECOGNISED_SECRET_SHAPES.some(shape => shape.test(line))
 }
 
 /** Approximate POSIX shell words: quotes concatenate into one word and are removed; whitespace and command separators split. */
@@ -74,8 +81,12 @@ function shellWords(text: string): string[] {
   return words
 }
 
+function scannable(text: string): string {
+  return withoutHidden(text).replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, ' ').replace(/\s+/g, ' ').slice(0, PASSWORD_SCAN_CHARS)
+}
+
 function credentialInCommand(text: string): boolean {
-  const visible = withoutHidden(text).replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, ' ').replace(/\s+/g, ' ').slice(0, PASSWORD_SCAN_CHARS)
+  const visible = scannable(text)
   if (shellWords(visible).some(word => CREDENTIAL_HEADER.test(word))) return true
   const line = visible.replace(/["']/g, '')
   // Windows paths need separators preserved; shell escaping needs them dropped (`sshpas\s` is still `sshpass`).
@@ -105,7 +116,7 @@ export interface Trail {
   pending: Array<{ path: string; callId: string; op: 'read' | 'edited'; invocation?: number; resulted?: boolean; carried?: boolean }>
   /** Command entries tracked by invocation for the same intent-versus-act rule as files. */
   pendingCommands: Array<{ command: string; callId: string; invocation?: number; resulted?: boolean; carried?: boolean }>
-  /** Internal count giving each redacted command its own map key; never rendered. */
+  /** Internal count giving each redacted file or command its own map key; never rendered. */
   redacted?: number
   /** Entries an earlier rendered note omitted under its caps, carried so the omission stays visible. */
   filesOmitted?: number
@@ -117,6 +128,9 @@ function nextRedactedKey(trail: Trail): string {
   trail.redacted = (trail.redacted ?? 0) + 1
   return `${REDACTED}\u0000${trail.redacted}`
 }
+
+/** What a file or command key reads as in the note: a redacted key's private counter is never shown. */
+const shownEntry = (key: string): string => (key.startsWith(`${REDACTED}\u0000`) ? REDACTED : key)
 
 export const emptyTrail = (): Trail => ({ files: new Map(), commands: new Map(), failed: new Map(), invocations: [], openInvocations: new Map(), pending: [], pendingCommands: [], redacted: 0 })
 
@@ -202,7 +216,7 @@ export function noteMessage(trail: Trail, message: Message, calls: Map<string, {
       calls.set(block.id, { name, ...(command === undefined ? {} : { command }) })
       const pathValue = PATH_KEYS.map(key => args[key]).find((value): value is string => typeof value === 'string' && value.length > 0)
       if (pathValue) {
-        const path = safeLine(pathValue)
+        const path = credentialInText(scannable(pathValue)) ? nextRedactedKey(trail) : safeLine(pathValue)
         const op: 'read' | 'edited' = EDIT_TOOL_NAME.test(name) ? 'edited' : 'read'
         const ops = trail.files.get(path) ?? new Set<'read' | 'edited'>()
         ops.add(op)
@@ -275,8 +289,7 @@ const TRAIL_VERSION = 'v2'
  * Because the note's header names the grammar version, the remainder of the line needs no escaping even when it starts like a status.
  */
 function renderCommand(command: string, failed: boolean): string {
-  const shown = command.startsWith(`${REDACTED}\u0000`) ? REDACTED : command
-  return `- ${failed ? 'failed' : 'ok'}: ${shown}`
+  return `- ${failed ? 'failed' : 'ok'}: ${shownEntry(command)}`
 }
 
 /** Parse a command in the versioned grammar; legacy notes keep the old suffix reading. */
@@ -316,8 +329,9 @@ export function parseTrail(text: string, into: Trail): void {
       const body = line.slice(2)
       if (section === 'files') {
         const match = /^(.*?)(?: \(([a-z, ]+)\))?$/.exec(body)
-        const path = safeLine(match?.[1] ?? '', LINE_CHARS, carried)
-        if (!path) continue
+        const shown = safeLine(match?.[1] ?? '', LINE_CHARS, carried)
+        if (!shown) continue
+        const path = shown === REDACTED || credentialInText(shown) ? nextRedactedKey(into) : shown
         const ops = into.files.get(path) ?? new Set<'read' | 'edited'>()
         const parsedOps = new Set<'read' | 'edited'>()
         for (const op of (match?.[2] ?? 'read').split(',').map(part => part.trim())) {
@@ -355,7 +369,7 @@ export function renderTrail(trail: Trail): string {
   const allFiles = [...trail.files.entries()]
   const files = allFiles.slice(-MAX_FILES)
   const filesOmitted = (trail.filesOmitted ?? 0) + allFiles.length - files.length
-  if (files.length || filesOmitted) out.push('Files:', ...files.map(([path, ops]) => `- ${path} (${[...ops].sort().join(', ')})`))
+  if (files.length || filesOmitted) out.push('Files:', ...files.map(([path, ops]) => `- ${shownEntry(path)} (${[...ops].sort().join(', ')})`))
   if (filesOmitted) out.push(`(+${filesOmitted} more)`)
   const allCommands = [...trail.commands.entries()]
   const commands = allCommands.slice(-MAX_COMMANDS)

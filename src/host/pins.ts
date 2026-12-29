@@ -78,7 +78,7 @@ function credentialPolicyStatus(comment: string): boolean {
 
 function objectKeyInObject(text: string, index: number): boolean {
   const before = text.slice(0, index)
-  const delimiter = /([{,])(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*)?["'`]?[A-Za-z0-9_-]*$/.exec(before)
+  const delimiter = /([{,])(?:\s|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[(?:\s|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*)?["'`]?[A-Za-z0-9_-]*$/.exec(before)
   if (delimiter === null) return false
   const at = delimiter.index
   const gap = before.slice(at + 1)
@@ -149,7 +149,9 @@ function credentialAssignment(text: string): boolean {
 // A credential-named key in object position can carry its literal behind fallback syntax the assignment shape never
 // reaches (`{clientSecret: null ?? '…'}`, `{clientSecret: cond ? '…' : fallback}`). The whole value expression up to
 // the object boundary decides: a complete environment or property reference stays pinnable, anything else refuses.
-const OBJECT_CREDENTIAL_KEY = /[{,](?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*)?["'`]?(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)|proxy-authorization|authorization|(?:[a-z0-9]+[-_])+(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:[a-z0-9]+[-_])*(?:private|access|auth|api|session|signing|encryption|functions|subscription)[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token)|password|passwd|passphrase|secret|token)["'`]?(?:(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*\])?(?:\s|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*[:=]\s*/gi
+// A comment in the trivia ends at its first `*/` and nowhere else: a lazy body that could run past it gives repeated comments exponentially
+// many readings.
+const OBJECT_CREDENTIAL_KEY = /[{,](?:\s|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*(?:\[(?:\s|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*)?["'`]?(?:x-[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key)|proxy-authorization|authorization|(?:[a-z0-9]+[-_])+(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|(?:[a-z0-9]+[-_])*(?:private|access|auth|api|session|signing|encryption|functions|subscription)[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key|(?:client|refresh|api|private|session|bearer)[_-]?(?:secret|token)|password|passwd|passphrase|secret|token)["'`]?(?:(?:\s|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*\])?(?:\s|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$)|\/\/[^\n]*(?:\n|$))*[:=]\s*/gi
 
 /** Index where the object-value expression starting at `start` ends: the next top-level `,` or the object's `}`. */
 function objectExpressionEnd(text: string, start: number): number {
@@ -515,7 +517,8 @@ function credentialHeader(text: string): boolean {
 }
 
 
-const SECRET_SHAPES: RegExp[] = [
+/** Shapes that identify a credential by themselves, with no entropy guess. The Artifact Trail screens with these too. */
+export const RECOGNISED_SECRET_SHAPES: readonly RegExp[] = [
   // Vendor prefixes. `sk-` needs a hyphen; Stripe's live/test keys use an underscore (`sk_live_`, `sk_test_`).
   /\bsk[-_](?:live_|test_)?[A-Za-z0-9_-]{16,}/, // OpenAI/Anthropic/Stripe
   /\bgh[pousr]_[A-Za-z0-9]{20,}/, // GitHub tokens
@@ -527,7 +530,6 @@ const SECRET_SHAPES: RegExp[] = [
   /\bGOCSPX-[A-Za-z0-9_-]{20,}/, // Google OAuth client secret
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, // JWTs
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/i, // PEM header, any label case
-  /\bssh-(?:rsa|dss|ed25519|ecdsa)\s+AAAA[A-Za-z0-9+/]{20,}/, // OpenSSH public key
   // An HTTP auth header: `Authorization: Bearer …`, `Authorization: Basic …`.
   /\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S{8,}/i,
   // A URL with a password in it: `postgres://user:pass@host/db`, `https://key:secret@…`.
@@ -536,6 +538,11 @@ const SECRET_SHAPES: RegExp[] = [
   /\baccountkey\s*=\s*[A-Za-z0-9+/=]{16,}/i,
   /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]{20,}/,
   /https:\/\/(?:discord|discordapp)\.com\/api\/webhooks\/[0-9]{10,}\/[A-Za-z0-9_-]{20,}/,
+]
+
+const SECRET_SHAPES: readonly RegExp[] = [
+  ...RECOGNISED_SECRET_SHAPES,
+  /\bssh-(?:rsa|dss|ed25519|ecdsa)\s+AAAA[A-Za-z0-9+/]{20,}/, // OpenSSH public key
   // A bare high-entropy token: 32+ hex characters, or a long base64 blob. Both are what a generic API key looks like when no vendor
   // prefix identifies it. The base64 shape needs mixed case and a digit. An unpadded blob must end its word; a padded blob may end before
   // `/`, because padding proves the token is complete there. The path exclusion keeps ordinary source paths pinnable; an unpadded token

@@ -558,3 +558,22 @@ test('a chat id like __proto__ is an ordinary chat in the pin file, and a damage
     rmSync(folder, { recursive: true, force: true })
   }
 })
+
+test('repeated comments in a pin are screened quickly, in every place a comment may sit around an object key', () => {
+  // each comment used to double the readings the key pattern tried, so about thirty of them stalled the host
+  const run = '/**/'.repeat(60)
+  for (const text of [`{${run}x`, `{[${run}x`, `{token${run}!`, `{["token"${run}!`]) {
+    const started = performance.now()
+    assert.equal(refusal(text), undefined)
+    assert.ok(performance.now() - started < 2000, `${text.slice(0, 12)}… took ${Math.round(performance.now() - started)} ms`)
+  }
+  for (const text of [
+    `{${run}token: "hunter22secret"}`,
+    `{["token"${run}]: "hunter22secret"}`,
+    `{token${run}: "hunter22secret"}`,
+    `{${'/**/'.repeat(50)}! password: "hunter22secret"`,
+    '{/* a * b ** c */ clientSecret: null ?? "hunter22secret"}',
+    '{/* one */ /* two */ // three\n clientSecret: null ?? "hunter22secret"}',
+  ]) assert.match(refusal(text) ?? '', /looks like a credential/, text.slice(-40))
+  assert.equal(refusal(`{${'/**/'.repeat(50)}token: process.env.TOKEN}`), undefined, 'a reference behind comments stays pinnable')
+})
