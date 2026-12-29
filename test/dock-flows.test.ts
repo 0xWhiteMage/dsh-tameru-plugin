@@ -150,11 +150,16 @@ async function dock(
   const stateLoads: string[] = []
   let pins = [...initialPins]
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
-  fakeGlobal(cleanups, 'document', {
-    documentElement: { lang: 'en' }, body: {}, hidden: false,
+  const docTarget = new EventTarget()
+  const focused: string[] = []
+  const doc = {
+    documentElement: { lang: 'en' }, body: {}, activeElement: null as object | null, hidden: false,
     head: { appendChild() {} }, createElement: () => ({ setAttribute() {}, remove() {} }),
-    addEventListener() {}, removeEventListener() {}, getElementById: () => null,
-  })
+    addEventListener: (type: string, listener: EventListener, capture = false) => docTarget.addEventListener(type, listener, { capture }),
+    removeEventListener: (type: string, listener: EventListener, capture = false) => docTarget.removeEventListener(type, listener, { capture }),
+    getElementById: (id: string) => ({ focus: () => { focused.push(id) } }),
+  }
+  fakeGlobal(cleanups, 'document', doc)
   fakeGlobal(cleanups, 'window', { innerWidth: 1000, innerHeight: 700, requestAnimationFrame: () => 1, cancelAnimationFrame() {} })
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     const request = JSON.parse(String(init.body)) as RequestBody
@@ -193,7 +198,7 @@ async function dock(
   const render = mountView(bar)
   render()
   await setImmediate()
-  return { actions, stateLoads, render, mountView }
+  return { actions, stateLoads, render, mountView, doc, docTarget, focused }
 }
 
 async function openViewer(t: TestContext, respond: (request: RequestBody) => Response | Promise<Response>) {
@@ -719,4 +724,42 @@ test('a hold response on the active chat shows the notice and reloads state', as
   assert.ok(find(tree, node => node.props.role === 'status'))
   assert.equal(stateLoads.length, loadsBefore + 1)
   assert.equal(stateLoads.at(-1), 'chat')
+})
+
+test('card Escape during IME composition keeps the card open, preserves the pin draft, and does not steal focus', async t => {
+  const { render, mountView, doc, docTarget, focused } = await dock(t, request => assert.fail(`unexpected ${request.endpoint}`))
+  requireNode(render(), withId('tameru-launch-pins')).props.onClick()
+  render()
+  const card = requireNode(render(), withId('tameru-card'))
+  const inputNode = {}
+  card.props.ref.current = { contains: (node: Node) => node === inputNode }
+  doc.activeElement = inputNode
+  const pins = requireNode(card, node => typeof node.props.refresh === 'function')
+  const renderPins = mountView(pins)
+  requireNode(renderPins(), withId('tameru-pin-input')).props.onChange({ target: { value: '保持' } })
+  focused.length = 0
+
+  const fireEscape = (data: Record<string, unknown>) => {
+    const currentCard = requireNode(render(), withId('tameru-card'))
+    currentCard.props.onKeyDown({ key: 'Escape', preventDefault() {}, nativeEvent: data, ...data })
+    const ev = new Event('keydown', { cancelable: true })
+    Object.defineProperty(ev, 'key', { value: 'Escape' })
+    for (const [key, value] of Object.entries(data)) Object.defineProperty(ev, key, { value })
+    docTarget.dispatchEvent(ev)
+    t.mock.timers.tick(0)
+  }
+
+  fireEscape({ isComposing: true })
+  assert.ok(find(render(), withId('tameru-card')), 'card stays open on Escape with isComposing')
+  assert.equal(requireNode(renderPins(), withId('tameru-pin-input')).props.value, '保持')
+  assert.deepEqual(focused, [], 'focus stays in pin input on Escape with isComposing')
+
+  fireEscape({ keyCode: 229 })
+  assert.ok(find(render(), withId('tameru-card')), 'card stays open on Escape with keyCode 229')
+  assert.equal(requireNode(renderPins(), withId('tameru-pin-input')).props.value, '保持')
+  assert.deepEqual(focused, [], 'focus stays in pin input on Escape with keyCode 229')
+
+  fireEscape({ isComposing: false, keyCode: 27 })
+  assert.equal(find(render(), withId('tameru-card')), undefined, 'card closes on non-composing Escape')
+  assert.deepEqual(focused, ['tameru-launch-pins'])
 })

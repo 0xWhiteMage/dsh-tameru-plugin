@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom'
 import { Component, useCallback, useEffect, useRef, useState } from 'react'
 import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, switchChannel, writeTab, type Json, type StrengthId, type TabId, pinChars } from './model.ts'
 import { copy, type Copy } from './text.ts'
-import { Drawn, Fragment, Icon, Ring, Tip, focusables, h, useAnchor, useDismiss } from './ui.ts'
+import { Drawn, Fragment, Icon, Ring, Tip, focusables, h, isComposingKey, useAnchor, useDismiss } from './ui.ts'
 
 export const inject = ['slots']
 
@@ -317,7 +317,7 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
     full ? h('div', { className: 'tameru-line' }, t.pinsLimit(pins.length, limit!))
       : h('div', { className: 'tameru-add' },
           h('input', { id: 'tameru-pin-input', type: 'text', value: text, placeholder: t.pinPlaceholder, 'aria-label': t.pinPlaceholder, onChange: (e: any) => setText(e.target.value),
-            onKeyDown: (e: any) => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) { e.preventDefault(); void submit() } } }),
+            onKeyDown: (e: any) => { if (e.key === 'Enter' && !isComposingKey(e)) { e.preventDefault(); void submit() } } }),
           max !== undefined && chars >= max * 0.8 ? h('span', { className: over ? 'tameru-count problem' : 'tameru-count' }, `${chars}/${max}`) : null,
           h(IconButton, { icon: 'plus', label: t.pinPlaceholder, disabled: busy || !text.trim() || over, onClick: () => void submit() })),
     h('div', { className: 'tameru-line', style: { margin: '6px 8px 0' } }, t.pinsWarning))
@@ -425,7 +425,7 @@ function StrengthMenu({ current, t, onPick, state, send, problem }: { current: S
   }, [open, !!anchored])
   const ids: StrengthId[] = ['off', 'less', 'normal', 'more']
   const onPanelKey = (e: any) => {
-    if (e.key === 'Escape') { e.preventDefault(); setOpen(false); button.current?.focus(); return }
+    if (e.key === 'Escape' && !isComposingKey(e)) { e.preventDefault(); setOpen(false); button.current?.focus(); return }
     const preset = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('tameru-preset')
     if (preset && ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
       const items = [...(menu.current?.querySelectorAll<HTMLElement>('.tameru-preset') ?? [])]
@@ -597,7 +597,7 @@ function Bar(props: Json) {
         [...kept].reverse().map(item => h(Row, { key: item.ref, item, t, act, open: () => setViewing(item.ref) })))
 
   const onCardKey = (e: any) => {
-    if (e.key === 'Escape') { setTimeout(() => (document.getElementById(`tameru-launch-${tab}`) ?? document.getElementById('tameru-strength') ?? document.getElementById('tameru-phrase'))?.focus(), 0); return }
+    if (e.key === 'Escape' && !isComposingKey(e)) { setTimeout(() => (document.getElementById(`tameru-launch-${tab}`) ?? document.getElementById('tameru-strength') ?? document.getElementById('tameru-phrase'))?.focus(), 0); return }
     if (e.key !== 'Tab') return
     const items = focusables(cardRef.current)
     const edge = e.shiftKey ? items[0] : items[items.length - 1]
