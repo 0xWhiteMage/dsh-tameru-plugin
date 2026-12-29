@@ -111,9 +111,19 @@ test('errors, already shortened, spilled and stock-pruned results are never touc
   const w = await world()
   const big = bigOutput('x')
   w.step({ name: 'bash', args: {} }, big, { isError: true })
-  w.step({ name: 'bash', args: {} }, `[Tameru: shortened from 99 to 50 characters; the original stays in the session log]\n${big}`)
+  const shortened = w.step({ name: 'bash', args: {} }, big)
+  const shortenedNode = w.session.eventAt(shortened.resultSeq)!
+  w.session.append('tool/result', {
+    ...shortenedNode.data,
+    message: { ...shortenedNode.data.message, content: [{ type: 'text', text: `[Tameru: shortened from 99 to 50 characters; the original stays in the session log]\n${big}` }] },
+  }, { surfaceOp: { op: 'replace', startSeq: shortened.resultSeq, endSeq: shortened.resultSeq }, sourceEventSeqs: [shortened.resultSeq] })
   w.step({ name: 'bash', args: {} }, `${big.slice(0, 7000)}\n\n(Omitted 5000 bytes. Full formatted result stored at: /tmp/x.txt. read it)`)
-  w.step({ name: 'bash', args: {} }, `${big.slice(0, 4000)}\n\n[... tool result middle pruned ...]\n\n${big.slice(-2000)}`)
+  const pruned = w.step({ name: 'bash', args: {} }, big)
+  const prunedNode = w.session.eventAt(pruned.resultSeq)!
+  w.session.append('tool/result', {
+    ...prunedNode.data,
+    message: { ...prunedNode.data.message, content: [{ type: 'text', text: `${big.slice(0, 4000)}\n\n[... tool result middle pruned ...]\n\n${big.slice(-2000)}` }] },
+  }, { surfaceOp: { op: 'replace', startSeq: pruned.resultSeq, endSeq: pruned.resultSeq }, sourceEventSeqs: [pruned.resultSeq] })
   w.step({ name: 'bash', args: {} }, 'tiny')
   w.step({ name: 'bash', args: {} }, big)    // eligible
   w.step({ name: 'bash', args: {} }, big)
