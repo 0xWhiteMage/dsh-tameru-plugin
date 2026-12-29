@@ -1,6 +1,6 @@
 // The bar's decisions, with no React and no DOM, so they can be tested directly. The rules are docs/PLUGIN-UI.md in the engine repository.
 
-import { POLICIES, STRENGTHS, strengthFor, type Policy, type StrengthId, type StrengthLabel } from '../shared/settings-table.ts'
+import { BETA_DEFAULT, INCUMBENT, POLICIES, STRENGTHS, strengthFor, type Policy, type StrengthId, type StrengthLabel } from '../shared/settings-table.ts'
 
 export type Json = Record<string, any>
 
@@ -52,12 +52,37 @@ export function strengthPatch(id: StrengthId): Json {
 
 export type StrengthSettings = { shorten: boolean; channel: string; policy: string; gate: number }
 
+/**
+ * Switching to `stable` resets beta-only policies to `every-step` (matching the disabled policy buttons), and restores the
+ * stored/stable confidence gate when the displayed gate was only the unset beta `at-trigger` default (`0`).
+ */
+export function switchChannel(
+  current: StrengthSettings,
+  nextChannel: string,
+  base: StrengthSettings,
+  storedGate?: number,
+): StrengthSettings {
+  if (nextChannel === current.channel) return current
+  if (nextChannel === 'stable') {
+    const stableGate = typeof storedGate === 'number' ? storedGate : INCUMBENT.minConfidence
+    const wasUnsetBetaGate =
+      base.channel === 'beta' &&
+      base.policy === BETA_DEFAULT.policy &&
+      Math.abs(base.gate - BETA_DEFAULT.triggerMinConfidence) <= 1e-9 &&
+      Math.abs(current.gate - base.gate) <= 1e-9 &&
+      Math.abs(stableGate - base.gate) > 1e-9
+    return { ...current, channel: 'stable', policy: INCUMBENT.policy, gate: wasUnsetBetaGate ? stableGate : current.gate }
+  }
+  return { ...current, channel: nextChannel }
+}
+
 /** A channel switch rewrites every displayed control: beta/stable supply different defaults for unset policy and gate, so a sparse patch would not apply the configuration the user saw. Otherwise write only the control that changed. */
 export function settingsPatch(base: StrengthSettings, next: StrengthSettings): Json {
-  if (next.channel !== base.channel) return { shorten: next.shorten, channel: next.channel, policy: next.policy, minConfidence: next.gate }
+  const policy = next.channel === 'stable' ? INCUMBENT.policy : next.policy
+  if (next.channel !== base.channel) return { shorten: next.shorten, channel: next.channel, policy, minConfidence: next.gate }
   const patch: Json = {}
   if (next.shorten !== base.shorten) patch.shorten = next.shorten
-  if (next.policy !== base.policy) patch.policy = next.policy
+  if (policy !== base.policy) patch.policy = policy
   if (Math.abs(next.gate - base.gate) > 1e-9) patch.minConfidence = next.gate
   return patch
 }

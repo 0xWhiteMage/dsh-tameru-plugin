@@ -126,7 +126,7 @@ function fakeGlobal(cleanups: Cleanup, name: string, value: unknown) {
   })
 }
 
-async function dock(t: TestContext, respond: (request: RequestBody) => Response | Promise<Response>) {
+async function dock(t: TestContext, respond: (request: RequestBody) => Response | Promise<Response>, stateExtra: Record<string, unknown> = {}) {
   const cleanups: Cleanup = []
   t.after(() => { for (const cleanup of cleanups.reverse()) cleanup() })
   const actions: RequestBody[] = []
@@ -144,6 +144,7 @@ async function dock(t: TestContext, respond: (request: RequestBody) => Response 
       ok: true, live: true, python: '/python', engine: { state: 'idle' }, settings: { values: { shorten: true, minConfidence: 0.7 } },
       pins, limits: { pins: 5, pinChars: 300 },
       items: [{ ref: 7, tool: 'bash', label: 'npm test', state: 'shortened', onSurface: true, originalChars: 2000, shownChars: 200 }],
+      ...stateExtra,
     })
     actions.push(request)
     if (request.endpoint === 'pin') {
@@ -257,4 +258,69 @@ test('pin input ignores both IME Enter forms, then submits the finished line and
     { endpoint: 'unpin', payload: { sessionId: 'chat', position: 1 } },
     { endpoint: 'restore-pin', payload: { sessionId: 'chat', text: 'Keep the build log', position: 1 } },
   ])
+})
+
+async function openSettings(t: TestContext, stateExtra: Record<string, unknown>) {
+  const { actions, render, mountView } = await dock(t, request => {
+    if (request.endpoint === 'settings') return Response.json({ ok: true })
+    assert.fail(`unexpected ${request.endpoint}`)
+  }, stateExtra)
+  requireNode(render(), withId('tameru-launch-results')).props.onClick()
+  render()
+  requireNode(render(), withId('tameru-tab-settings')).props.onClick()
+  const card = requireNode(render(), withId('tameru-card'))
+  const settings = requireNode(card, node => typeof node.type === 'function' && typeof node.props.send === 'function')
+  return { actions, renderSettings: mountView(settings) }
+}
+
+test('switching channel from beta to stable resets beta-only policy and unset beta gate before Apply', async t => {
+  const { actions, renderSettings } = await openSettings(t, {
+    settings: { values: { shorten: true, channel: 'beta', policy: 'every-step', minConfidence: 0.7 } },
+    effective: { channel: 'beta', policy: 'at-trigger', shorten: true, strength: 'custom', minConfidence: 0, activation: 1 },
+  })
+  let tree = renderSettings()
+  assert.equal(requireNode(tree, button('beta')).props['aria-pressed'], true)
+  assert.equal(requireNode(tree, button('at-trigger')).props['aria-pressed'], true)
+  assert.equal(requireNode(tree, withClass('tameru-gateinput')).props.value, '0')
+
+  requireNode(tree, button('stable')).props.onClick()
+  tree = renderSettings()
+  assert.equal(requireNode(tree, button('stable')).props['aria-pressed'], true)
+  assert.equal(requireNode(tree, button('every-step')).props['aria-pressed'], true)
+  assert.equal(requireNode(tree, button('every-step')).props.disabled, false)
+  for (const name of ['at-trigger', 'hybrid', 'plan']) {
+    const policyButton = requireNode(tree, button(name))
+    assert.equal(policyButton.props.disabled, true, `${name} is disabled on stable`)
+    assert.equal(policyButton.props['aria-pressed'], false, `${name} is not left pressed on stable`)
+  }
+  assert.equal(requireNode(tree, withClass('tameru-gateinput')).props.value, '0.7')
+
+  requireNode(tree, node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  await setImmediate()
+  assert.deepEqual(actions, [
+    { endpoint: 'settings', payload: { patch: { shorten: true, channel: 'stable', policy: 'every-step', minConfidence: 0.7 } } },
+  ])
+})
+
+test('switching channel from beta to stable keeps an explicitly stored gate while resetting beta-only policies', async t => {
+  for (const policy of ['at-trigger', 'hybrid', 'plan']) {
+    await t.test(policy, async sub => {
+      const { actions, renderSettings } = await openSettings(sub, {
+        settings: { values: { shorten: true, channel: 'beta', policy, minConfidence: 0 } },
+        effective: { channel: 'beta', policy, shorten: true, strength: 'custom', minConfidence: 0, activation: 1 },
+      })
+      let tree = renderSettings()
+      requireNode(tree, button('stable')).props.onClick()
+      tree = renderSettings()
+      assert.equal(requireNode(tree, button('every-step')).props['aria-pressed'], true, policy)
+      assert.equal(requireNode(tree, button(policy)).props['aria-pressed'], false, policy)
+      assert.equal(requireNode(tree, withClass('tameru-gateinput')).props.value, '0', `${policy}: explicit stored 0 gate is preserved`)
+
+      requireNode(tree, node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+      await setImmediate()
+      assert.deepEqual(actions, [
+        { endpoint: 'settings', payload: { patch: { shorten: true, channel: 'stable', policy: 'every-step', minConfidence: 0 } } },
+      ])
+    })
+  }
 })
