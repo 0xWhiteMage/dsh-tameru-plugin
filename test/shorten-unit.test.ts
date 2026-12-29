@@ -205,7 +205,7 @@ test('an acceptable extract at the activation boundary writes a price event befo
     return { ...extract, confidence: DEFAULT_SHORTEN.minConfidence }
   })
   const outcome = await shortenPass(ctx)
-  assert.deepEqual(requests, [{ text: output, query: 'bash npm run build\nFind the build error.', minSavingsRatio: 0.25 }])
+  assert.deepEqual(requests, [{ text: output, query: 'bash npm run build\nFind the build error.', redactSecrets: true, minSavingsRatio: 0.25 }])
   assert.equal(outcome.kind, 'applied')
   const [price, replacement] = events.slice(result.seq + 2)
   assert.deepEqual(price?.data, { shadowedRange: { start: result.seq, end: result.seq }, shadowedSeqs: [result.seq], shadowedTokenCount: Math.ceil(output.length / 4) })

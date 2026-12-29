@@ -444,7 +444,7 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
       if (codePointLength(candidate.text) > TOO_LARGE_CHARS || pass.extractCache.has(key) || pass.declined?.has(key)) continue
       const request: CompressRequest = v2
         ? { text: candidate.text, query: buildQuery(lookup, candidate.index, candidate.callId), preset: ENGINE_PRESET, anchorErrors: ANCHOR_ERRORS, redactSecrets: REDACT_SECRETS, queryParts: queryPartsFor(lookup, candidate.index, candidate.callId), policy: policyOf(options) }
-        : { text: candidate.text, query: buildQuery(lookup, candidate.index, candidate.callId), minSavingsRatio: LEGACY_MIN_SAVINGS }
+        : { text: candidate.text, query: buildQuery(lookup, candidate.index, candidate.callId), redactSecrets: REDACT_SECRETS, minSavingsRatio: LEGACY_MIN_SAVINGS }
       if (overWireCap(request)) continue // the inline pass writes the too_large header instead of a miss
       rememberExtract(pass.extractCache, key, bg.compress(request))
       fired++
@@ -490,7 +490,7 @@ export async function shortenPass(pass: PassContext): Promise<PassOutcome> {
       const policy = policyOf(options)
       const request: CompressRequest = v2
         ? { text: candidate.text, query: fallbackQuery, preset: ENGINE_PRESET, anchorErrors: ANCHOR_ERRORS, redactSecrets: REDACT_SECRETS, queryParts: queryPartsFor(lookup, candidate.index, candidate.callId), policy }
-        : { text: candidate.text, query: fallbackQuery, minSavingsRatio: LEGACY_MIN_SAVINGS }
+        : { text: candidate.text, query: fallbackQuery, redactSecrets: REDACT_SECRETS, minSavingsRatio: LEGACY_MIN_SAVINGS }
       // a request the worker cannot hold (over its line cap) is never answered: it gets the header without a miss
       if (overWireCap(request)) {
         planTooLarge(candidate, key)
