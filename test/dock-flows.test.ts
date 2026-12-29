@@ -75,8 +75,10 @@ const button = (label: string) => (node: Element) => node.type === 'button' && n
 
 function mount(cleanups: Cleanup, element: Element) {
   const slots: Array<{ value?: any; deps?: unknown[]; cleanup?: () => void }> = []
+  let currentProps = element.props
   cleanups.push(() => { for (const slot of slots.reverse()) slot.cleanup?.() })
-  return (props = element.props) => {
+  return (nextProps?: Record<string, any>) => {
+    if (nextProps) currentProps = nextProps
     let index = 0
     const effects: Array<() => void> = []
     const compare = (deps: unknown[]) => {
@@ -109,7 +111,7 @@ function mount(cleanups: Cleanup, element: Element) {
     }
     assert.equal(typeof element.type, 'function')
     let tree: Element
-    try { tree = (element.type as View)(props) } finally { delete runtime.hooks }
+    try { tree = (element.type as View)(currentProps) } finally { delete runtime.hooks }
     const anchor = find(tree, withClass('tameru-bar'))
     if (anchor) anchor.props.ref.current = { getBoundingClientRect: () => ({ top: 500, width: 600, right: 800 }) }
     for (const effect of effects) effect()
@@ -145,6 +147,7 @@ async function dock(
   const cleanups: Cleanup = []
   t.after(() => { for (const cleanup of cleanups.reverse()) cleanup() })
   const actions: RequestBody[] = []
+  const stateLoads: string[] = []
   let pins = [...initialPins]
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
   fakeGlobal(cleanups, 'document', {
@@ -156,6 +159,7 @@ async function dock(
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     const request = JSON.parse(String(init.body)) as RequestBody
     if (request.endpoint === 'state') {
+      stateLoads.push(String(request.payload.sessionId))
       if (stateResponse) return stateResponse()
       return Response.json({
         ok: true, live: true, python: '/python', engine: { state: 'idle' }, settings: { values: { shorten: true, minConfidence: 0.7 } },
@@ -189,7 +193,7 @@ async function dock(
   const render = mountView(bar)
   render()
   await setImmediate()
-  return { actions, render, mountView }
+  return { actions, stateLoads, render, mountView }
 }
 
 async function openViewer(t: TestContext, respond: (request: RequestBody) => Response | Promise<Response>) {
@@ -658,4 +662,61 @@ test('bar shows Not connected when polling fails after initial load and recovers
   assert.equal(requireNode(recovered, withClass('tameru-phrase')).props.title, '1 output shortened')
   assert.ok(find(recovered, withClass('tameru-star idle')), 'star returns to idle after reconnecting')
   assert.equal(find(recovered, withClass('tameru-line problem')), undefined, 'problem banner clears on reconnect')
+})
+
+test('a late hold response from a previous chat cannot leak problem, notice, or reload onto the new chat', async t => {
+  for (const outcome of [
+    { name: 'failure', response: () => Response.json({ ok: false, error: 'chat-a failed' }) },
+    { name: 'success', response: () => Response.json({ ok: true }) },
+  ]) {
+    await t.test(outcome.name, async st => {
+      const hold = Promise.withResolvers<Response>()
+      const { actions, stateLoads, render, mountView } = await dock(st, request => {
+        assert.equal(request.endpoint, 'hold')
+        return hold.promise
+      })
+      requireNode(render(), withId('tameru-launch-results')).props.onClick()
+      render()
+      const row = requireNode(render(), node => typeof node.type === 'function' && typeof node.props.open === 'function')
+      const keep = requireNode(mountView(row)(), node => typeof node.type === 'function' && typeof node.props.act === 'function')
+      requireNode(mountView(keep)(), withClass('tameru-keep')).props.onClick()
+      assert.deepEqual(actions, [{ endpoint: 'hold', payload: { sessionId: 'chat', op: 'keep', ref: 7 } }])
+
+      render({ sessionId: 'chat-b' })
+      await setImmediate()
+      requireNode(render(), withId('tameru-launch-results')).props.onClick()
+      render()
+      await setImmediate()
+      const loadsBefore = stateLoads.length
+
+      hold.resolve(outcome.response())
+      await setImmediate()
+
+      const tree = render()
+      assert.equal(find(tree, withClass('tameru-line problem')), undefined)
+      assert.equal(find(tree, node => node.props.role === 'status'), undefined)
+      assert.equal(stateLoads.length, loadsBefore)
+    })
+  }
+})
+
+test('a hold response on the active chat shows the notice and reloads state', async t => {
+  const { actions, stateLoads, render, mountView } = await dock(t, request => {
+    assert.equal(request.endpoint, 'hold')
+    return Response.json({ ok: true })
+  })
+  requireNode(render(), withId('tameru-launch-results')).props.onClick()
+  render()
+  await setImmediate()
+  const loadsBefore = stateLoads.length
+  const row = requireNode(render(), node => typeof node.type === 'function' && typeof node.props.open === 'function')
+  const keep = requireNode(mountView(row)(), node => typeof node.type === 'function' && typeof node.props.act === 'function')
+  requireNode(mountView(keep)(), withClass('tameru-keep')).props.onClick()
+  await setImmediate()
+
+  const tree = render()
+  assert.deepEqual(actions, [{ endpoint: 'hold', payload: { sessionId: 'chat', op: 'keep', ref: 7 } }])
+  assert.ok(find(tree, node => node.props.role === 'status'))
+  assert.equal(stateLoads.length, loadsBefore + 1)
+  assert.equal(stateLoads.at(-1), 'chat')
 })
