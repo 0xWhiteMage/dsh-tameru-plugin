@@ -5,7 +5,7 @@ import { EngineClient, type WorkerProcess } from '../src/host/engine-client.ts'
 import { harnessWorkerSpawn, LineSplitter } from '../src/host/process.ts'
 import { readOriginal } from '../src/host/originals.ts'
 import { shortenedText, type SessionLike } from '../src/host/shorten.ts'
-import { fromWireResult, fromWireVersion, toWire } from '../src/shared/protocol.ts'
+import { fromWirePlan, fromWireResult, fromWireVersion, toWire } from '../src/shared/protocol.ts'
 
 test('wire requests contain only the permitted fields with false and zero preserved', () => {
   assert.deepEqual(toWire(4, { text: '' }), { id: 4, op: 'compress', text: '', query: '' })
@@ -202,4 +202,115 @@ test('disposing during asynchronous startup reaps the worker and does not send q
   assert.equal(await client.probe(), undefined)
   assert.equal(client.status().state, 'disabled')
   assert.equal(sent, 0, 'disposed worker must not receive requests')
+})
+
+test('malformed or unrecognized wire decisions fail closed instead of falling back to legacy acceptance', () => {
+  for (const bad of [
+    null,
+    'ok',
+    42,
+    {},
+    { accept: true, reason: 'future_accept_reason' },
+    { accept: false, reason: 'future_decline_reason' },
+    { accept: 'yes', reason: 'ok' },
+  ]) {
+    const parsed = fromWireResult({ text: 'x', confidence: 0.99, fail_open: false, sanitized: false, decision: bad })!
+    assert.deepEqual(parsed.decision, { accept: false, reason: 'malformed', basis: '' }, `bad decision ${JSON.stringify(bad)} must fail closed`)
+  }
+})
+
+test('fromWireVersion requires integer protocol and non-negative integer result_schema', () => {
+  assert.equal(fromWireVersion({ engine_version: '1.10.0', protocol: Number.NaN }), undefined)
+  assert.equal(fromWireVersion({ engine_version: '1.10.0', protocol: 2.5 }), undefined)
+  assert.equal(fromWireVersion({ engine_version: '1.10.0', protocol: Infinity }), undefined)
+  const badSchema = fromWireVersion({ engine_version: '1.10.0', protocol: 3, result_schema: -1 })!
+  assert.equal(badSchema.resultSchema, undefined)
+  const floatSchema = fromWireVersion({ engine_version: '1.10.0', protocol: 3, result_schema: 1.5 })!
+  assert.equal(floatSchema.resultSchema, undefined)
+  const good = fromWireVersion({ engine_version: '1.10.0', protocol: 3, result_schema: 2 })!
+  assert.equal(good.resultSchema, 2)
+})
+
+test('fromWirePlan rejects unknown actions and duplicate item ids', () => {
+  const validAction = { id: '3:100', event: 't', action: 'extract', reason: 'ok', p_hat: 0.9, V: 1, L: 0 }
+  assert.ok(fromWirePlan({ acted: true, gate: 'ok', actions: [validAction] }))
+  assert.equal(fromWirePlan({ acted: true, gate: 'ok', actions: [{ ...validAction, action: 'delete_all' }] }), undefined)
+  assert.equal(fromWirePlan({ acted: true, gate: 'ok', actions: [validAction, { ...validAction, action: 'stub' }] }), undefined)
+})
+
+test('repeated bad JSON frames trip the circuit breaker and reap the misbehaving worker', async () => {
+  let killed = 0
+  let onLine: (line: string) => void = () => {}
+  const worker: WorkerProcess = {
+    send() {
+      queueMicrotask(() => {
+        onLine('not json 1')
+        onLine('not json 2')
+        onLine('not json 3')
+      })
+    },
+    onLine(l) { onLine = l },
+    onExit() {},
+    kill() { killed++ },
+  }
+  const client = new EngineClient(() => worker, { maxFailures: 3, timeoutMs: 5000, startupMs: 0 })
+  const started = Date.now()
+  assert.equal(await client.compress({ text: 'x', query: 'q' }), undefined)
+  assert.equal(client.status().state, 'disabled')
+  assert.equal(client.status().lastError, 'bad_reply')
+  assert.equal(killed, 1, 'tripping the breaker on bad_reply must reap the running worker')
+  assert.ok(Date.now() - started < 500, 'in-flight request must settle immediately once breaker reaps worker')
+  await client.dispose()
+})
+
+test('circuit-breaker disablement reaps a still-running worker', async () => {
+  let killed = 0
+  let onLine: (line: string) => void = () => {}
+  const worker: WorkerProcess = {
+    send(line) {
+      const req = JSON.parse(line)
+      // Return a protocol version outside the supported range so probe() notes protocol_mismatch without dropping the worker itself
+      queueMicrotask(() => onLine(JSON.stringify({ id: req.id, ok: true, result: { engine_version: '9.0.0', protocol: 99 } })))
+    },
+    onLine(l) { onLine = l },
+    onExit() {},
+    kill() { killed++ },
+  }
+  const client = new EngineClient(() => worker, { maxFailures: 1, timeoutMs: 5000, startupMs: 0 })
+  assert.equal(await client.probe(), undefined)
+  assert.equal(client.status().state, 'disabled')
+  assert.equal(killed, 1, 'disabling the client must kill the running worker')
+  await client.dispose()
+})
+
+test('EngineClient bounds its serial queue and fails open when full without tripping the breaker', async () => {
+  let releaseFirst!: () => void
+  let onLine: (line: string) => void = () => {}
+  const worker: WorkerProcess = {
+    send(line) {
+      const req = JSON.parse(line)
+      if (req.id === 1) {
+        releaseFirst = () => onLine(JSON.stringify({ id: req.id, ok: true, result: { engine_version: '1.10.0', protocol: 3 } }))
+      } else {
+        queueMicrotask(() => onLine(JSON.stringify({ id: req.id, ok: true, result: { engine_version: '1.10.0', protocol: 3 } })))
+      }
+    },
+    onLine(l) { onLine = l },
+    onExit() {},
+    kill() {},
+  }
+  const client = new EngineClient(() => worker, { maxQueue: 2, timeoutMs: 5000, startupMs: 0 })
+  const first = client.probe()
+  const second = client.probe()
+  const overflow = await client.probe()
+  assert.equal(overflow, undefined, 'request past maxQueue fails open immediately')
+  assert.equal(client.status().lastError, 'queue_full')
+  assert.notEqual(client.status().state, 'disabled', 'queue_full must not trip the circuit breaker')
+  await new Promise(resolve => setImmediate(resolve))
+  releaseFirst()
+  assert.equal((await first)?.protocol, 3)
+  assert.equal((await second)?.protocol, 3)
+  // After draining, the queue accepts new requests again.
+  assert.equal((await client.probe())?.protocol, 3)
+  await client.dispose()
 })

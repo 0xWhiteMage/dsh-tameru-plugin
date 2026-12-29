@@ -43,6 +43,8 @@ export interface EngineClientOptions {
   cooldownMs?: number
   /** Host steps while disabled after which the worker is retried, whichever of this or `cooldownMs` comes first. */
   recoverySteps?: number
+  /** Maximum number of requests allowed to wait in the serial queue before new callers fail open immediately. */
+  maxQueue?: number
   now?: () => number
 }
 
@@ -76,6 +78,8 @@ export class EngineClient {
   private readonly startupMs: number
   private readonly cooldownMs: number
   private readonly recoverySteps: number
+  private readonly maxQueue: number
+  private queued = 0
   private disabledSteps = 0
 
   private readonly spawn: Spawn
@@ -89,6 +93,7 @@ export class EngineClient {
     this.startupMs = options.startupMs ?? 15_000
     this.cooldownMs = options.cooldownMs ?? 60_000
     this.recoverySteps = options.recoverySteps ?? 20
+    this.maxQueue = options.maxQueue ?? 64
   }
 
   status(): WorkerStatus {
@@ -238,9 +243,17 @@ export class EngineClient {
    * work, so one slow request cannot fail the ones queued behind it.
    */
   private call(build: (id: number) => Record<string, unknown>, extraMs = 0, capMs?: number): Promise<Record<string, unknown> | undefined> {
+    if (this.disposed) return Promise.resolve(undefined)
+    if (this.queued >= this.maxQueue) {
+      this.note('queue_full', false)
+      return Promise.resolve(undefined)
+    }
+    this.queued++
     // Requests are serial. Make the cap a deadline NOW so time spent queued behind another call counts against it too.
     const deadlineMs = capMs === undefined ? undefined : Date.now() + capMs
-    const run = this.tail.then(() => this.callNow(build, extraMs, deadlineMs))
+    const run = this.tail.then(() => this.callNow(build, extraMs, deadlineMs)).finally(() => {
+      this.queued--
+    })
     this.tail = run.then(() => undefined, () => undefined)
     return run
   }
@@ -316,7 +329,7 @@ export class EngineClient {
       this.note('bad_reply', true)
       return
     }
-    if (typeof reply !== 'object' || reply === null) return
+    if (typeof reply !== 'object' || reply === null || Array.isArray(reply)) return
     const record = reply as Record<string, unknown>
     // the host's own line splitter reports a reply it would not hold: the worker is misbehaving, so it counts and is replaced
     if (record.id === null && record.error === TOO_LARGE_LINE_ERROR) {
@@ -367,6 +380,7 @@ export class EngineClient {
     if (this.failures.length >= this.maxFailures && !this.disabled) {
       this.disabled = true
       this.disabledAt = at
+      if (this.worker) this.drop(this.worker)
     }
   }
 }
