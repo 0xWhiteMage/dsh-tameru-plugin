@@ -58,6 +58,11 @@ test('the route is a POST route of its own, and refuses what is not a request', 
   try {
     assert.deepEqual(p.route.methods, ['POST'])
     assert.equal((await p.route.fetch(new Request('http://x/api/tameru', { method: 'POST', headers: JSON_TYPE, body: '{not json' }))).status, 400)
+    for (const rawBody of ['null', 'true', '123', '"hello"', '[1,2]']) {
+      const badBody = await p.route.fetch(new Request('http://x/api/tameru', { method: 'POST', headers: JSON_TYPE, body: rawBody }))
+      assert.equal(badBody.status, 400, `non-object JSON body ${rawBody} returns 400`)
+      assert.equal(badBody.headers.get('cache-control'), 'no-store')
+    }
     const odd = [undefined, null, 5, 'x', [], {}]
     for (const payload of odd) {
       const response = await p.route.fetch(new Request('http://x/api/tameru', { method: 'POST', headers: JSON_TYPE, body: JSON.stringify({ endpoint: 'state', payload }) }))
@@ -261,8 +266,8 @@ test('refuseRequest accepts only a same-origin JSON request, and refuses a missi
   assert.equal(refuseRequest(headers({ 'sec-fetch-site': 'same-origin' }))?.status, 415)
   assert.equal(refuseRequest(headers({ 'content-type': 'text/plain;charset=UTF-8', 'sec-fetch-site': 'same-origin' }))?.status, 415)
   assert.equal(refuseRequest(headers({ 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }))?.status, 403)
-  assert.equal(refuseRequest(headers({ 'content-type': 'application/json', 'sec-fetch-site': 'same-site' })), undefined)
-  assert.equal(refuseRequest(headers({ 'content-type': 'application/json', 'sec-fetch-site': 'none' })), undefined)
+  assert.equal(refuseRequest(headers({ 'content-type': 'application/json', 'sec-fetch-site': 'same-site' }))?.status, 403)
+  assert.equal(refuseRequest(headers({ 'content-type': 'application/json', 'sec-fetch-site': 'none' }))?.status, 403)
   assert.equal(refuseRequest(headers({ 'content-type': 'application/json', 'sec-fetch-site': 'weird' }))?.status, 403)
 })
 

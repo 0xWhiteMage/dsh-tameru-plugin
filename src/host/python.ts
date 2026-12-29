@@ -1,6 +1,10 @@
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, posix, resolve, win32 } from 'node:path'
+
+function isAbsoluteForPlatform(value: string, platform: NodeJS.Platform): boolean {
+  return platform === 'win32' ? win32.isAbsolute(value) : posix.isAbsolute(value)
+}
 
 export interface PythonLookup {
   /** An explicit setting wins. */
@@ -16,14 +20,16 @@ export interface PythonChoice {
   source: 'setting' | 'harness-runtime' | 'system'
 }
 
-/** `$DSH_HOME`, falling back to `~/.dsh` exactly as the Harness does. A relative value is resolved against the process cwd. */
+/** `$DSH_HOME` when it is an absolute path, falling back to `~/.dsh` so a relative value never resolves into the process cwd. */
 export function dshHome(lookup: PythonLookup = {}): string {
   const env = lookup.env ?? process.env
+  const platform = lookup.platform ?? process.platform
   const configured = env.DSH_HOME?.trim()
-  return configured ? configured : join((lookup.home ?? homedir)(), '.dsh')
+  if (configured && isAbsoluteForPlatform(configured, platform)) return configured
+  return join((lookup.home ?? homedir)(), '.dsh')
 }
 
-/** The bundled interpreter's path, made absolute: a relative `$DSH_HOME` would otherwise make it depend on the process cwd. */
+/** The bundled interpreter's path, made absolute from the validated Harness home. */
 export function bundledPythonPath(lookup: PythonLookup = {}): string {
   const platform = lookup.platform ?? process.platform
   const home = dshHome(lookup)
@@ -47,9 +53,11 @@ export function findPython(lookup: PythonLookup = {}): PythonChoice | undefined 
   const platform = lookup.platform ?? process.platform
   const configured = lookup.configured?.trim()
   // A bare command name is resolved on PATH by the subprocess service; `existsSync` only understands filesystem paths.
+  // Any path containing a separator must be absolute so a relative `pythonPath` never resolves into an untrusted workspace cwd.
   if (configured) {
     const bareCommand = !configured.includes('/') && !configured.includes('\\')
     if (bareCommand) return platform === 'win32' ? undefined : { path: configured, source: 'setting' }
+    if (!isAbsoluteForPlatform(configured, platform)) return undefined
     return exists(configured) ? { path: configured, source: 'setting' } : undefined
   }
   const bundled = bundledPythonPath(lookup)

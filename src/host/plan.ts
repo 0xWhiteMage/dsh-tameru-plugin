@@ -13,6 +13,7 @@ import {
   PRECOMPUTE_MAX,
   rememberExtract,
   REDACT_SECRETS,
+  SCREENED_WITHHELD,
   TOO_LARGE_CHARS,
   appendPricedReplacement,
   compactionOpen,
@@ -103,6 +104,7 @@ interface PlannedItem {
     failOpen: boolean
     risk: 'low' | 'medium' | 'high'
     factLinesDropped: number
+    screened: boolean
   }
   /** What the ask came to: `answered` the engine gave a result, else why there is no candidate. */
   ask?: 'answered' | 'sanitized' | 'not_enough_tokens' | 'too_large'
@@ -260,34 +262,46 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
       let result = cached !== undefined ? await Promise.race([cached, new Promise<undefined>(done => setTimeout(done, remaining()))]) : undefined
       result ??= await client.compress(request, remaining())
       if (result === undefined) return // an engine miss is not a decline; the stub covers the item
-      if (result.sanitized) {
+      const screened = result.screened === true
+      if (result.sanitized && !screened) {
         item.ask = 'sanitized'
         return
       }
-      const newText = shortenedText(sourceText, result.text, item.origin, result.dropped)
-      const replacement: Message = { ...item.message, content: [{ type: 'text', text: newText }] }
       // Both sides are priced the same way: `tokensOf` holds the meter's per-node heuristic tokens, which are computed for the node's
       // own content, so comparing that to `estimateMessage(replacement)` compared two different scales and let a reply far longer than
       // the original pass the check. Estimating both messages here keeps the comparison honest; the node figure stays the fallback.
       const beforeTokens = meter.estimateMessage(item.message)
-      const afterTokens = meter.estimateMessage(replacement)
-      // A longer text is never a shortening, fail-open or not. `fail_open` means "the engine could not analyse this", not "accept
-      // whatever it hands back"; the ordinary pass has no exemption here (shorten.ts:541), and exempting fail-open let a reply grow the
-      // session while reporting negative freedTokens. (A `too_large` item never reaches this point: it returns above with the header.)
-      if (afterTokens >= beforeTokens) {
+      // A screened result is already inside the trust boundary: if its extract cannot shrink or fit the stock cut, fall back to bounded
+      // withholding (`SCREENED_WITHHELD`) rather than letting an unscreened stock stub leak flagged content back into the prompt.
+      const extracts = screened ? [result.text, SCREENED_WITHHELD] : [result.text]
+      let chosen: { newText: string; replacement: Message; afterTokens: number } | undefined
+      for (const extract of extracts) {
+        const newText = shortenedText(sourceText, extract, item.origin, result.dropped)
+        if (screened && extract !== SCREENED_WITHHELD && codePointLength(newText) > keptChars) continue
+        const replacement: Message = { ...item.message, content: [{ type: 'text', text: newText }] }
+        const afterTokens = meter.estimateMessage(replacement)
+        // A longer text is never a shortening, fail-open or not. `fail_open` means "the engine could not analyse this", not "accept
+        // whatever it hands back"; the ordinary pass has no exemption here (shorten.ts:541), and exempting fail-open let a reply grow the
+        // session while reporting negative freedTokens. (A `too_large` item never reaches this point: it returns above with the header.)
+        if (afterTokens >= beforeTokens) continue
+        chosen = { newText, replacement, afterTokens }
+        break
+      }
+      if (!chosen) {
         item.ask = 'not_enough_tokens'
         return
       }
       item.ask = 'answered'
       item.extract = {
-        newText,
-        replacement,
+        newText: chosen.newText,
+        replacement: chosen.replacement,
         beforeTokens,
-        afterTokens,
+        afterTokens: chosen.afterTokens,
         confidence: result.confidence,
         failOpen: result.failOpen,
         risk: RISK_LEVELS.has(result.risk as 'low') ? (result.risk as 'low' | 'medium' | 'high') : 'high',
         factLinesDropped: result.factLinesDropped ?? 0,
+        screened,
       }
     })()
   }
@@ -362,7 +376,8 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
       if (action.action !== 'keep') note('out_of_contract') // the plan must not touch what stock would not cut
       continue
     }
-    const isExtract = action.action === 'extract' && item.extract !== undefined
+    const forcedScreened = item.extract?.screened === true
+    const isExtract = forcedScreened || (action.action === 'extract' && item.extract !== undefined)
     if ((action.action !== 'extract' && action.action !== 'stub') || item.stubContent === undefined) {
       // a cut item must never be left uncovered; any other action on one is a coverage violation
       pass.observe?.({ kind: 'decline', key, reason: 'uncovered', event: 'trigger' })
@@ -371,12 +386,13 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
     }
     const stubText = (item.stubContent as Array<{ type: string; text?: string }>).map(b => b.text ?? '').join('')
     // the plan's verdict, recorded like the engine's own decisions; a stub's "extract" is the stub text it keeps
+    const decisionReason = forcedScreened ? 'screened' : isExtract ? 'ok' : action.reason
     if (item.ask === 'answered') {
-      pass.observe?.({ kind: 'decision', key, accept: isExtract, reason: isExtract ? 'ok' : action.reason, original: item.text ?? stubText, extract: isExtract ? item.extract!.newText : stubText, event: 'trigger' })
+      pass.observe?.({ kind: 'decision', key, accept: isExtract, reason: decisionReason, original: item.text ?? stubText, extract: isExtract ? item.extract!.newText : stubText, event: 'trigger' })
     } else {
       pass.observe?.({ kind: 'decline', key, reason: item.ask ?? action.reason, event: 'trigger' })
     }
-    note(isExtract ? 'ok' : `stub:${action.reason}`)
+    note(forcedScreened ? 'screened' : isExtract ? 'ok' : `stub:${action.reason}`)
     if (!onSurface.has(item.seq)) {
       pass.observe?.({ kind: 'decline', key, reason: 'surface_changed', event: 'trigger' })
       continue
