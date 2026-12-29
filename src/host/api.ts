@@ -60,13 +60,15 @@ function describe(item: Item, queued: Set<number>): Record<string, unknown> {
  *
  * A request with NO `sec-fetch-site` header is refused too: a browser always sends it (Chrome 76+, Firefox 90+, Safari 16.4+), so a
  * missing one means a non-browser client or a browser that predates the header — exactly the case where a cross-site form POST would
- * arrive without a preflight. `none` is a typed URL (the panel's own address bar), which is the user's own act and is allowed.
+ * arrive without a preflight. Only `same-origin` is accepted: `same-site` (sibling subdomains or other localhost ports) and `none`
+ * (top-level navigations, never sent by a panel `fetch` POST) are refused.
  */
 export function refuseRequest(headers: { get(name: string): string | null }): { status: number; error: string } | undefined {
-  const site = headers.get('sec-fetch-site')
-  if (site === null) return { status: 403, error: 'a same-origin browser request is needed' }
+  const rawSite = headers.get('sec-fetch-site')
+  if (rawSite === null) return { status: 403, error: 'a same-origin browser request is needed' }
+  const site = rawSite.trim().toLowerCase()
   if (site === 'cross-site') return { status: 403, error: 'cross-site request' }
-  if (site !== 'same-origin' && site !== 'none' && site !== 'same-site') return { status: 403, error: 'unexpected request origin' }
+  if (site !== 'same-origin') return { status: 403, error: 'unexpected request origin' }
   const type = (headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase()
   if (type !== 'application/json') return { status: 415, error: 'JSON is needed' }
   return undefined
@@ -109,23 +111,27 @@ export async function handleApi(endpoint: string, payload: unknown, env: ApiEnv)
       case 'pin': {
         if (typeof body.text !== 'string') return fail('some text is needed')
         const result = env.pins.add(sessionId, body.text)
-        return result.ok ? { ok: true, pins: result.pins } : fail(result.reason)
+        return result.ok ? { ok: true, pins: result.pins } : fail(safePinError(result.reason))
       }
       case 'restore-pin': {
         if (typeof body.text !== 'string') return fail('some text is needed')
         const result = env.pins.restore(sessionId, body.text, typeof body.position === 'number' ? body.position : NaN)
-        return result.ok ? { ok: true, pins: result.pins } : fail(result.reason)
+        return result.ok ? { ok: true, pins: result.pins } : fail(safePinError(result.reason))
       }
       case 'unpin': {
         const result = env.pins.remove(sessionId, typeof body.position === 'number' ? body.position : NaN)
-        return result.ok ? { ok: true, pins: result.pins } : fail(result.reason)
+        return result.ok ? { ok: true, pins: result.pins } : fail(safePinError(result.reason))
       }
       default:
         return fail('unknown request')
     }
-  } catch (error) {
-    return fail(error instanceof Error ? error.message : 'something went wrong')
+  } catch {
+    return fail('something went wrong')
   }
+}
+
+function safePinError(reason: string): string {
+  return reason.startsWith('Could not save the pins:') ? 'Could not save the pins.' : reason
 }
 
 async function stateEndpoint(session: SessionLike, env: ApiEnv): Promise<ApiResult> {

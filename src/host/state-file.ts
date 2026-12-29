@@ -82,10 +82,13 @@ function windowsAclTool(): string | undefined {
  * same username, is not this user and must not keep access to private state. A localized Windows prints translated group names, so the
  * groups are matched by SID when one is printed; exact names remain the fallback for the forms `icacls` prints.
  */
+/** True when `principal` is a raw Windows SID (`S-1-…`), e.g. `S-1-5-…` or `S-1-1-0`. */
+const RAW_SID_RE = /^s-1-\d+(?:-\d+)*$/i
+
 export function isKeptPrincipal(principal: string, user: WindowsUserIdentity, groupSids: Set<string>): boolean {
   const lower = principal.toLowerCase()
-  // A principal printed as a raw SID (`S-1-5-…`): keep this user's exact token SID or one of the two groups' SIDs.
-  if (/^s-1-5-/i.test(lower)) return groupSids.has(lower) || user.sid?.toLowerCase() === lower
+  // A principal printed as a raw SID (`S-1-…`): keep only this user's exact token SID or one of the two groups' SIDs.
+  if (RAW_SID_RE.test(lower)) return groupSids.has(lower) || user.sid?.toLowerCase() === lower
   if (lower === 'nt authority\\system' || lower === 'system') return true
   if (lower === 'builtin\\administrators' || lower === 'administrators') return true
   return user.name !== undefined && lower === user.name.toLowerCase()
@@ -120,7 +123,7 @@ function tightenWindowsAcl(directory: string, key: string = directory): boolean 
   const foreign = (windowsAclEntries(directory) ?? [])
     .filter(name => !isKeptPrincipal(name, identity, SYSTEM_SIDS))
     // A raw SID needs the `*` prefix; a friendly name does not.
-    .map(name => (/^s-1-5-/i.test(name) ? `*${name}` : name))
+    .map(name => (RAW_SID_RE.test(name) ? `*${name}` : name))
   const args = [directory, '/inheritance:r']
   if (foreign.length > 0) args.push('/remove', ...foreign)
   args.push('/grant:r', `${principal}:(OI)(CI)F`, '/grant:r', `*${SID_SYSTEM}:(OI)(CI)F`, '/grant:r', `*${SID_ADMINISTRATORS}:(OI)(CI)F`)
@@ -160,13 +163,20 @@ function windowsAclEntries(directory: string): string[] | undefined {
 }
 
 /**
+ * Check a parsed Windows ACL entry list: fail closed when the list could not be read or is empty, and require every
+ * entry to be this user, SYSTEM or the BUILT-IN Administrators group (exact group names, never a suffix).
+ */
+export function verifyWindowsAclEntries(entries: readonly string[] | undefined, identity: WindowsUserIdentity): boolean {
+  if (!entries || entries.length === 0) return false
+  return entries.every(principal => isKeptPrincipal(principal, identity, SYSTEM_SIDS))
+}
+
+/**
  * Check the applied list: every entry must be this user, SYSTEM or the BUILT-IN Administrators group, matched by the SAME rule the apply
  * step uses (exact group names, never a suffix), so a domain `Administrators` group cannot pass.
  */
 function verifyWindowsAcl(directory: string, identity: WindowsUserIdentity): boolean {
-  const entries = windowsAclEntries(directory)
-  if (entries === undefined) return true // no readable list: the applied grants are the evidence
-  return entries.every(principal => isKeptPrincipal(principal, identity, SYSTEM_SIDS))
+  return verifyWindowsAclEntries(windowsAclEntries(directory), identity)
 }
 
 /**
