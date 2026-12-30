@@ -2,11 +2,14 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { EngineClient } from '../src/host/engine-client.ts'
+import type { Message, SessionEvent } from '../src/host/messages.ts'
 import { nodeWorkerSpawn } from '../src/host/process.ts'
 import { normalizeSettings } from '../src/host/settings.ts'
+import type { SessionLike } from '../src/host/shorten.ts'
 import { onPreStep, type ChatStats, type StepAgent, type StepDeps } from '../src/host/step.ts'
 import { compactionIsManagedElsewhere, policyFor, stockThreshold } from '../src/host/stock.ts'
 import { statusText } from '../src/host/status.ts'
+import type { PlanReply, PlanRequest } from '../src/shared/protocol.ts'
 import { bigOutput, root, skip, world } from './helpers/harness.ts'
 
 const python = process.env.TAMERU_TEST_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3')
@@ -173,4 +176,175 @@ test('whatever goes wrong, the step handler returns instead of throwing', { skip
   } finally {
     await client.dispose()
   }
+})
+
+function planStepWorld() {
+  const events: SessionEvent[] = []
+  const nodes: number[] = []
+  const commit = (type: string, data?: unknown, options?: unknown): { seq: number } => {
+    const { sourceEventSeqs, surfaceOp } = (options ?? {}) as {
+      sourceEventSeqs?: number[]
+      surfaceOp?: { op: 'replace'; startSeq: number; endSeq: number }
+    }
+    const event = {
+      seq: events.length,
+      type,
+      data: data as SessionEvent['data'],
+      ...(sourceEventSeqs ? { sourceEventSeqs } : {}),
+    }
+    if (surfaceOp) {
+      const start = nodes.indexOf(surfaceOp.startSeq)
+      const end = nodes.indexOf(surfaceOp.endSeq)
+      assert.ok(start >= 0 && end >= start)
+      nodes.splice(start, end - start + 1, event.seq)
+      session.surface.replaceGeneration++
+    } else if (event.data.message) {
+      nodes.push(event.seq)
+    }
+    events.push(event)
+    return event
+  }
+  const session: SessionLike & { requestHeader: () => { config: { provider: string; model: string; maxTokens: number } } } = {
+    surface: { nodes, replaceGeneration: 0 },
+    get seq() { return events.length },
+    eventAt: seq => events[seq],
+    deriveEventMessage: event => (event.data as { message?: Message }).message ?? null,
+    requestHeader: () => ({ config: { provider: 'deepseek', model: 'deepseek-chat', maxTokens: 8000 } }),
+    append(type: any, data?: unknown, options?: unknown): any {
+      if (Array.isArray(type)) return type.map(([t, d, o]) => commit(t, d, o))
+      return commit(type, data, options)
+    },
+  }
+  const addCuttableToolResult = (label: string) => {
+    session.append('assistant/message', { message: { role: 'assistant', content: [{ type: 'tool-call', id: label, name: 'bash', arguments: `run ${label}` }] } })
+    session.append('tool/result', { message: { role: 'tool', content: [{ type: 'text', text: `${label}\n`.repeat(3000) }], source: { kind: 'tool', name: 'bash', callId: label } } })
+    session.append('assistant/message', { message: { role: 'assistant', content: [{ type: 'text', text: `read ${label}` }] } })
+  }
+  session.append('user/message', { message: { role: 'user', content: [{ type: 'text', text: 'Run checks.' }] } })
+  addCuttableToolResult('step-0')
+
+  const seen: PlanRequest[] = []
+  let totalTokens = 60_000 // above 128K window's 54,464 stock trigger
+  const meter = {
+    measure: () => ({
+      totalTokens,
+      nodes: nodes.map(seq => ({ seq, heuristicTokens: 10_000 })),
+    }),
+    estimateMessage: (message: Message) => {
+      const blocks = Array.isArray(message.content) ? message.content : []
+      const chars = blocks.reduce((sum, block) => sum + (typeof block.text === 'string' ? block.text.length : 0), 0)
+      return Math.max(1, Math.ceil(chars / 4))
+    },
+  }
+  const client = {
+    speaksV3: async () => true,
+    compress: async () => undefined,
+    plan: async (request: PlanRequest): Promise<PlanReply> => {
+      seen.push(request)
+      const gated = request.stepsSinceLastAct !== null && request.stepsSinceLastAct !== undefined && request.stepsSinceLastAct < request.K
+      if (gated) {
+        return {
+          event: 'trigger',
+          hostMode: 'prune',
+          acted: false,
+          gate: 'hysteresis',
+          actions: [],
+          predictedCharsAfter: 0,
+          predictedCharsStock: 0,
+          predictedV: 0,
+          predictedL: 0,
+        }
+      }
+      return {
+        event: 'trigger',
+        hostMode: 'prune',
+        acted: true,
+        gate: 'acted',
+        actions: request.items.map(item => ({
+          id: item.id,
+          event: 'trigger' as const,
+          action: item.stockAction === 'cut' ? ('stub' as const) : ('keep' as const),
+          reason: 'for_test',
+          pHat: null,
+          V: null,
+          L: null,
+        })),
+        predictedCharsAfter: 0,
+        predictedCharsStock: 0,
+        predictedV: 0,
+        predictedL: 0,
+      }
+    },
+  } as unknown as EngineClient
+  const stats = new WeakMap<object, ChatStats>()
+  const deps: StepDeps = {
+    client,
+    meter: () => meter,
+    resolveModelInfo: async () => ({ context: { contextWindow: 128_000 }, defaultMaxTokens: 8000 }),
+    backendFor: () => ({ config: { auto: true } }),
+    settings: { channel: 'beta', policy: 'plan' },
+    stats,
+  }
+  const agent = { session } as unknown as StepAgent
+  return {
+    deps,
+    agent,
+    stats,
+    seen,
+    addCuttableToolResult,
+    setTotalTokens: (n: number) => { totalTokens = n },
+  }
+}
+
+test('plan hysteresis counts stepsSinceLastAct from 1 on the step after an act and clears K = 3 on the 3rd step', async () => {
+  const { deps, agent, seen, addCuttableToolResult } = planStepWorld()
+
+  // Step 1: no prior act -> stepsSinceLastAct is null, plan acts
+  const first = await onPreStep(deps, agent)
+  assert.equal(first.kind, 'applied')
+  assert.equal(seen[0]!.stepsSinceLastAct, null)
+
+  // Step 2 (1 step after act): stepsSinceLastAct must be 1 (< K=3 -> hysteresis stand-down)
+  addCuttableToolResult('step-1')
+  const second = await onPreStep(deps, agent)
+  assert.deepEqual(second, { kind: 'skipped', reason: 'no_candidates' })
+  assert.equal(seen[1]!.stepsSinceLastAct, 1)
+
+  // Step 3 (2 steps after act): stepsSinceLastAct must be 2 (< K=3 -> hysteresis stand-down)
+  const third = await onPreStep(deps, agent)
+  assert.deepEqual(third, { kind: 'skipped', reason: 'no_candidates' })
+  assert.equal(seen[2]!.stepsSinceLastAct, 2)
+
+  // Step 4 (3 steps after act): stepsSinceLastAct must be 3 (=== K=3 -> hysteresis clears, plan acts)
+  const fourth = await onPreStep(deps, agent)
+  assert.equal(fourth.kind, 'applied')
+  assert.equal(seen[3]!.stepsSinceLastAct, 3)
+
+  // Step 5 (1 step after the second act): stepsSinceLastAct resets to 1
+  addCuttableToolResult('step-4')
+  const fifth = await onPreStep(deps, agent)
+  assert.deepEqual(fifth, { kind: 'skipped', reason: 'no_candidates' })
+  assert.equal(seen[4]!.stepsSinceLastAct, 1)
+})
+
+test('plan stepsSinceLastAct advances across below-activation steps and does not advance when shortening is off', async () => {
+  const { deps, agent, seen, addCuttableToolResult, setTotalTokens } = planStepWorld()
+
+  // Step 1: act
+  assert.equal((await onPreStep(deps, agent)).kind, 'applied')
+  assert.equal(seen[0]!.stepsSinceLastAct, null)
+
+  // Step 2: below activation (still counts as a step elapsed since the act)
+  setTotalTokens(10_000)
+  assert.deepEqual(await onPreStep(deps, agent), { kind: 'skipped', reason: 'below_activation' })
+  assert.equal(seen.length, 1)
+
+  // Disabled call: does not reach planPass and does not advance the step counter
+  assert.deepEqual(await onPreStep({ ...deps, settings: { ...deps.settings, shorten: false } }, agent), { kind: 'skipped', reason: 'off' })
+
+  // Step 3: back above activation -> 2 steps have elapsed since Step 1
+  setTotalTokens(60_000)
+  addCuttableToolResult('step-2')
+  assert.deepEqual(await onPreStep(deps, agent), { kind: 'skipped', reason: 'no_candidates' })
+  assert.equal(seen[1]!.stepsSinceLastAct, 2)
 })
