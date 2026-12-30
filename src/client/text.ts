@@ -83,7 +83,7 @@ const LOCAL: Record<Language, {
     beta: 'Beta',
     betaTip: 'Beta channel: an unconfirmed candidate behaviour is in force. Set channel to stable for the tested behaviour.',
     effectiveLine: e =>
-      `${e.channel === 'beta' ? 'Beta' : 'Stable'} channel · policy ${e.policy} · confidence gate ${Number(e.minConfidence).toFixed(2)}${e.policy === 'every-step' ? ` · starts at ${Math.round(Number(e.activation) * 100)}%` : ' · at the Harness trigger'}${e.engineVersion ? ` · engine ${e.engineVersion}` : ''}`,
+      `${e.channel === 'beta' ? 'Beta' : 'Stable'} channel · policy ${e.policy} · confidence gate ${Number(e.minConfidence).toFixed(2)}${e.policy === 'every-step' ? ` · starts at ${Math.round(Number(e.activation) * 100)}% of the Harness's trigger` : ' · at the Harness trigger'}${e.engineVersion ? ` · engine ${e.engineVersion}` : ''}`,
     gaugeReason: reason =>
       ({
         no_request_yet: 'Waiting for the first request.',
@@ -130,7 +130,7 @@ const LOCAL: Record<Language, {
     beta: '测试版',
     betaTip: '测试版通道：正在使用尚未确认的候选行为。将 channel 设为 stable 可使用已测试的行为。',
     effectiveLine: e =>
-      `${e.channel === 'beta' ? '测试版' : '稳定版'}通道 · 策略 ${e.policy} · 置信门槛 ${Number(e.minConfidence).toFixed(2)}${e.policy === 'every-step' ? ` · 从 ${Math.round(Number(e.activation) * 100)}% 开始` : ' · 在 Harness 触发点'}${e.engineVersion ? ` · 引擎 ${e.engineVersion}` : ''}`,
+      `${e.channel === 'beta' ? '测试版' : '稳定版'}通道 · 策略 ${e.policy} · 置信门槛 ${Number(e.minConfidence).toFixed(2)}${e.policy === 'every-step' ? ` · 从 Harness 触发点的 ${Math.round(Number(e.activation) * 100)}% 开始` : ' · 在 Harness 触发点'}${e.engineVersion ? ` · 引擎 ${e.engineVersion}` : ''}`,
     gaugeReason: reason =>
       ({
         no_request_yet: '正在等待第一次请求。',
