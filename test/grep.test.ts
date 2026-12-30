@@ -75,6 +75,22 @@ test('riskyPattern refuses another variable-width slot beside two open repeats',
   for (const fine of ['a*a*b', '.*needle.*', 'a*a{0,10}b', 'a*a?b', 'a?a?a?b']) assert.equal(riskyPattern(fine), false, fine)
 })
 
+test('riskyPattern checks lookarounds with character-class and escape awareness', () => {
+  // Real unescaped lookarounds outside character classes remain refused
+  for (const risky of [
+    '(?=a)a', '(?!a)a', '(?<=a)b', '(?<!a)b',
+    '\\\\(?=a)a', '\\\\(?!a)a', '\\\\(?<=a)b', '\\\\(?<!a)b',
+    '\\[(?=a)a', '[a](?=b)', '[a](?!b)', '[a](?<=b)c', '[a](?<!b)c',
+    '[\\\\](?=b)', '((?=a)b)', '(?:a)(?=b)',
+  ]) assert.equal(riskyPattern(risky), true, risky)
+  // Lookaround-like sequences inside character classes or after an escaped `(` are literal, not lookarounds
+  for (const fine of [
+    '[(?=]', '[a(?!b]', '[(?<=]', '[(?<!]', '[^(?=]', '[\\](?=a]',
+    '\\(?=foo', '\\(?!foo', '\\(?<=bar', '\\(?<!bar',
+    '(?:foo)', '(?<name>foo)',
+  ]) assert.equal(riskyPattern(fine), false, fine)
+})
+
 test('grep returns the matching lines of the original with their line numbers', { skip }, async () => {
   const { w, ref } = await shortenedChat()
   const lines = original(w, ref).split('\n')
