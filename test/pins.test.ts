@@ -312,9 +312,13 @@ test('pins in a file persist across instances, survive damage, and leave nothing
     assert.equal(second.remove('chat-1', 9).ok, false)
     writeFileSync(join(folder, 'tameru', 'pins.json'), '{ this is not json', 'utf8')
     assert.deepEqual(filePins(join(folder, 'tameru')).list('chat-1'), [], 'a damaged file reads as empty')
-    assert.ok(filePins(join(folder, 'tameru')).add('chat-1', 'fresh start').ok, 'and can be written again')
+    const refused = filePins(join(folder, 'tameru')).add('chat-1', 'fresh start')
+    assert.equal(refused.ok, false, 'a damaged file is not silently overwritten')
+    assert.match(refused.ok ? '' : refused.reason, /could not be read/i)
+    assert.equal(readFileSync(join(folder, 'tameru', 'pins.json'), 'utf8'), '{ this is not json')
     filePins(join(folder, 'tameru')).purge()
     assert.deepEqual(JSON.parse(readFileSync(join(folder, 'tameru', 'pins.json'), 'utf8')).chats, {})
+    assert.ok(filePins(join(folder, 'tameru')).add('chat-1', 'fresh start').ok, 'and can be written again after purge')
   } finally {
     rmSync(folder, { recursive: true, force: true })
   }
@@ -621,4 +625,39 @@ test('repeated comments in a pin are screened quickly, in every place a comment 
     '{/* one */ /* two */ // three\n clientSecret: null ?? "hunter22secret"}',
   ]) assert.match(refusal(text) ?? '', /looks like a credential/, text.slice(-40))
   assert.equal(refusal(`{${'/**/'.repeat(50)}token: process.env.TOKEN}`), undefined, 'a reference behind comments stays pinnable')
+})
+
+test('corrupt JSON, future schema versions, and malformed top-level pin files are never silently overwritten', () => {
+  const folder = dir()
+  try {
+    const file = join(folder, 'pins.json')
+    const cases: Array<[string, string]> = [
+      ['corrupt JSON', '{ this is not json'],
+      ['empty file', ''],
+      ['future version', JSON.stringify({ version: 2, chats: { other: { pins: ['keep me'], updated: 1 } } })],
+      ['array chats', JSON.stringify({ version: 1, chats: [] })],
+      ['null payload', 'null'],
+    ]
+    for (const [label, payload] of cases) {
+      writeFileSync(file, payload, 'utf8')
+      const store = filePins(folder)
+      assert.deepEqual(store.list('other'), [], `${label}: reads as empty`)
+      for (const [op, result] of [
+        ['add', store.add('chat-1', 'new pin')],
+        ['remove', store.remove('other', 1)],
+        ['restore', store.restore('chat-1', 'new pin', 1)],
+      ] as const) {
+        assert.equal(result.ok, false, `${label}: ${op} refuses to overwrite`)
+        assert.match(result.ok ? '' : result.reason, /could not be read/i, `${label}: ${op} explains why`)
+        assert.equal(readFileSync(file, 'utf8'), payload, `${label}: ${op} leaves file untouched`)
+      }
+    }
+    // Missing file still starts empty and allows writes.
+    rmSync(file)
+    const fresh = filePins(folder)
+    assert.deepEqual(fresh.list('chat-1'), [])
+    assert.deepEqual(fresh.add('chat-1', 'rule one'), { ok: true, pins: ['rule one'] })
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
 })
