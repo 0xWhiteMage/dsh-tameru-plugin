@@ -222,11 +222,12 @@ export async function onPreStep(deps: StepDeps, agent: StepAgent, signal?: Abort
       ...(deps.observe ? { observe: deps.observe } : {}),
       ...(signal ? { signal } : {}),
         })
+    const passIndex = stats.passes
     stats.passes++
     if (outcome.kind === 'applied') {
       stats.shortened += outcome.applied.length
       stats.freedTokens += outcome.freedTokens
-      if (effective.policy === 'plan') stats.lastPlanAct = stats.passes
+      if (effective.policy === 'plan') stats.lastPlanAct = passIndex
       delete stats.lastSkip
       deps.log?.info(`dsh-tameru: shortened ${outcome.applied.length} tool result(s), about ${outcome.freedTokens} tokens (Harness compaction would start at ${pressure.stockTrigger})`)
     } else {
