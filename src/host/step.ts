@@ -47,6 +47,8 @@ export interface ChatStats {
   extractCache: Map<string, Promise<CompressResult | undefined>>
   /** Engine answers that came after their step's deadline, for the next step. */
   ready: Map<string, ReadyAnswer>
+  /** Policy and confidence gate the per-chat caches (`declined`, `extractCache`, `ready`) were built under. */
+  cacheKey?: string
   /** Keep, restore and unkeep requests made while the agent was working; applied at the next step boundary. */
   pending: PendingOp[]
   /** Where the Artifact Trail scan has got to in this chat's log, and a trail still owed to the chat. */
@@ -158,6 +160,16 @@ export async function onPreStep(deps: StepDeps, agent: StepAgent, signal?: Abort
     if (!found.ok) return skip(found.reason)
     const { pressure } = found
     const effective = resolveEffective(deps.settings)
+    // `declined`, `extractCache`, and `ready` hold decisions made under a specific policy and confidence gate;
+    // when either changes, replace them so previously declined results can be re-evaluated and stale decisions
+    // (including any still-in-flight late answers from the old gate) cannot leak into the new one.
+    const cacheKey = `${effective.policy}:${effective.minConfidence}`
+    if (stats.cacheKey !== undefined && stats.cacheKey !== cacheKey) {
+      stats.declined = new Set()
+      stats.extractCache = new Map()
+      stats.ready = new Map()
+    }
+    stats.cacheKey = cacheKey
     // the session's own growth: mean tokens a step adds, for `plan`'s `n_eff` (only positive deltas are "added")
     if (stats.prevTokens !== undefined && pressure.tokens !== stats.prevTokens) {
       stats.stepTokensSum = (stats.stepTokensSum ?? 0) + Math.max(0, pressure.tokens - stats.prevTokens)

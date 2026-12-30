@@ -9,7 +9,7 @@ import type { SessionLike } from '../src/host/shorten.ts'
 import { onPreStep, type ChatStats, type StepAgent, type StepDeps } from '../src/host/step.ts'
 import { compactionIsManagedElsewhere, policyFor, stockThreshold } from '../src/host/stock.ts'
 import { statusText } from '../src/host/status.ts'
-import type { PlanReply, PlanRequest } from '../src/shared/protocol.ts'
+import type { CompressRequest, CompressResult, PlanReply, PlanRequest } from '../src/shared/protocol.ts'
 import { bigOutput, root, skip, world } from './helpers/harness.ts'
 
 const python = process.env.TAMERU_TEST_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3')
@@ -347,4 +347,248 @@ test('plan stepsSinceLastAct advances across below-activation steps and does not
   addCuttableToolResult('step-2')
   assert.deepEqual(await onPreStep(deps, agent), { kind: 'skipped', reason: 'no_candidates' })
   assert.equal(seen[1]!.stepsSinceLastAct, 2)
+})
+
+type FakeLogEvent = SessionEvent & { sourceEventSeqs?: number[] }
+type FakeAppendOptions = { sourceEventSeqs?: number[]; surfaceOp?: { op: 'replace'; startSeq: number; endSeq: number } }
+
+function fakeStepEnv(options: {
+  totalTokens?: () => number
+  settings?: StepDeps['settings']
+  compress: (request: CompressRequest) => Promise<CompressResult | undefined>
+  bgCompress?: (request: CompressRequest) => Promise<CompressResult | undefined>
+  plan?: (request: PlanRequest) => Promise<{ acted: boolean; gate: string; actions: Array<{ id: string; action: 'extract' | 'stub' | 'keep'; reason: string }> } | undefined>
+}) {
+  const events: FakeLogEvent[] = []
+  const nodes: number[] = []
+  const session: SessionLike & { requestHeader(): { config: { provider: string; model: string; maxTokens?: number } } } = {
+    surface: { nodes, replaceGeneration: 0 },
+    get seq() { return events.length },
+    eventAt: seq => events[seq],
+    deriveEventMessage: event => event.data.message ?? null,
+    requestHeader: () => ({ config: { provider: 'deepseek', model: 'deepseek-chat', maxTokens: 8000 } }),
+    append(type: any, data?: unknown, opts?: unknown): any {
+      if (Array.isArray(type)) return type.map(([t, d, o]) => session.append(t, d, o))
+      const { sourceEventSeqs, surfaceOp } = (opts ?? {}) as FakeAppendOptions
+      const event: FakeLogEvent = { seq: events.length, type, data: data as SessionEvent['data'], ...(sourceEventSeqs ? { sourceEventSeqs } : {}) }
+      if (surfaceOp) {
+        const start = nodes.indexOf(surfaceOp.startSeq)
+        const end = nodes.indexOf(surfaceOp.endSeq)
+        assert.ok(start >= 0 && end >= start)
+        nodes.splice(start, end - start + 1, event.seq)
+        session.surface.replaceGeneration++
+      } else if (event.data.message) nodes.push(event.seq)
+      events.push(event)
+      return event
+    },
+  }
+  const output = 'build line\n'.repeat(800) + 'ERROR: build failed'
+  session.append('user/message', { message: { role: 'user', content: [{ type: 'text', text: 'Find the build error.' }] } })
+  session.append('assistant/message', { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'build', name: 'bash', arguments: 'npm run build' }] } })
+  const resultEvent = session.append('tool/result', {
+    message: { role: 'tool', content: [{ type: 'text', text: output }], source: { kind: 'tool', name: 'bash', callId: 'build' } },
+  })
+  session.append('assistant/message', { message: { role: 'assistant', content: [{ type: 'text', text: 'I read the output.' }] } })
+
+  const estimateMessage = (message: Message) => Math.ceil(message.content.reduce((count, block) => count + (block.text?.length ?? 0), 0) / 4)
+  const getTotalTokens = options.totalTokens ?? (() => 60_000)
+  const stats = new WeakMap<object, ChatStats>()
+  const deps: StepDeps = {
+    client: {
+      speaksV2: async () => true,
+      speaksV3: async () => options.plan !== undefined,
+      compress: options.compress,
+      ...(options.plan ? { plan: options.plan } : {}),
+    } as unknown as StepDeps['client'],
+    ...(options.bgCompress ? { bgClient: { speaksV2: async () => true, compress: options.bgCompress } as unknown as StepDeps['bgClient'] } : {}),
+    meter: () => ({
+      measure: () => ({
+        totalTokens: getTotalTokens(),
+        nodes: nodes.map(seq => ({ seq, tokens: 500, heuristicTokens: seq === resultEvent.seq ? 2000 : 20 })),
+      }),
+      estimateMessage,
+    }),
+    resolveModelInfo: async () => ({ context: { contextWindow: 128_000 }, defaultMaxTokens: 8000 }),
+    backendFor: () => ({ config: { auto: true } }),
+    settings: { protectRecent: 0, minResultChars: 1000, ...options.settings },
+    stats,
+    stockPruner: { thresholdChars: 1000, cutChars: 500, headChars: 200, tailChars: 200 },
+  }
+  const agent: StepAgent = { session }
+  return { session, stats, deps, agent, resultEvent, output }
+}
+
+const makeV2Result = (confidence: number, minConfidence: number): CompressResult => ({
+  text: 'ERROR: build failed',
+  failOpen: false,
+  sanitized: false,
+  confidence,
+  originalTokens: 2000,
+  keptTokens: 10,
+  tokensSavedPct: 99,
+  risk: 'low',
+  contentType: 'log',
+  reasons: [],
+  decision: confidence >= minConfidence ? { accept: true, reason: 'ok' } : { accept: false, reason: 'low_confidence' },
+})
+
+test('lowering the confidence gate invalidates declined cache so previously declined results are re-evaluated and shortened', async () => {
+  const seenGates: number[] = []
+  const { session, stats, deps, agent } = fakeStepEnv({
+    settings: { minConfidence: 0.85 },
+    compress: async req => {
+      const gate = req.policy?.minConfidence ?? 0.7
+      seenGates.push(gate)
+      return makeV2Result(0.65, gate)
+    },
+  })
+
+  // Step 1: Less (0.85) declines a 0.65-confidence extract.
+  const first = await onPreStep(deps, agent)
+  assert.deepEqual(first, { kind: 'skipped', reason: 'not_confident' })
+  assert.deepEqual(seenGates, [0.85])
+  assert.equal(stats.get(session)!.declined.size, 1)
+
+  // Step 2: Same gate (0.85) keeps the decline cache and does not re-ask the engine.
+  const second = await onPreStep(deps, agent)
+  assert.deepEqual(second, { kind: 'skipped', reason: 'no_candidates' })
+  assert.deepEqual(seenGates, [0.85])
+
+  // Step 3: Lowering to More (0.55) invalidates the cache and shortens the previously declined result.
+  deps.settings.minConfidence = 0.55
+  const third = await onPreStep(deps, agent)
+  assert.equal(third.kind, 'applied')
+  assert.deepEqual(seenGates, [0.85, 0.55])
+})
+
+test('switching policy from stable every-step to beta at-trigger invalidates declined cache', async () => {
+  const seenGates: number[] = []
+  const { deps, agent } = fakeStepEnv({
+    settings: { channel: 'stable' },
+    compress: async req => {
+      const gate = req.policy?.minConfidence ?? 0.7
+      seenGates.push(gate)
+      return makeV2Result(0.6, gate)
+    },
+  })
+
+  // Step 1: stable every-step (default gate 0.70) declines a 0.60-confidence extract.
+  const first = await onPreStep(deps, agent)
+  assert.deepEqual(first, { kind: 'skipped', reason: 'not_confident' })
+  assert.deepEqual(seenGates, [0.7])
+
+  // Step 2: switching to beta (unset policy -> at-trigger, gate 0) invalidates declined and applies.
+  deps.settings.channel = 'beta'
+  const second = await onPreStep(deps, agent)
+  assert.equal(second.kind, 'applied')
+  assert.deepEqual(seenGates, [0.7, 0])
+})
+
+test('switching policy from stable every-step to beta plan invalidates declined cache', async () => {
+  let compressCalls = 0
+  let planCalls = 0
+  const { deps, agent } = fakeStepEnv({
+    settings: { channel: 'stable', minConfidence: 0.85 },
+    compress: async req => {
+      compressCalls++
+      const gate = req.policy?.minConfidence ?? 0.7
+      return makeV2Result(0.65, gate)
+    },
+    plan: async req => {
+      planCalls++
+      return {
+        acted: true,
+        gate: 'ok',
+        actions: req.items
+          .filter(item => item.stockAction === 'cut')
+          .map(item => ({ id: item.id, action: item.candidate ? 'extract' : 'stub', reason: 'ev' })),
+      }
+    },
+  })
+
+  // Step 1: every-step at 0.85 declines the result.
+  const first = await onPreStep(deps, agent)
+  assert.deepEqual(first, { kind: 'skipped', reason: 'not_confident' })
+  assert.equal(compressCalls, 1)
+
+  // Step 2: switching to beta + plan invalidates declined so planPass fetches an extract instead of skipping it.
+  deps.settings.channel = 'beta'
+  deps.settings.policy = 'plan'
+  const second = await onPreStep(deps, agent)
+  assert.equal(second.kind, 'applied')
+  assert.equal(compressCalls, 2)
+  assert.equal(planCalls, 1)
+})
+
+test('changing the confidence gate invalidates extractCache and ready in both directions', async () => {
+  const bgGates: number[] = []
+  const { session, stats, deps, agent, output } = fakeStepEnv({
+    settings: { minConfidence: 0.85 },
+    compress: async req => makeV2Result(0.65, req.policy?.minConfidence ?? 0.7),
+    bgCompress: async req => {
+      const gate = req.policy?.minConfidence ?? 0.7
+      bgGates.push(gate)
+      return makeV2Result(0.65, gate)
+    },
+  })
+
+  // Step 1: bgClient caches a declined result computed at 0.85.
+  const first = await onPreStep(deps, agent)
+  assert.deepEqual(first, { kind: 'skipped', reason: 'not_confident' })
+  assert.deepEqual(bgGates, [0.85])
+  const chat = stats.get(session)!
+  assert.equal(chat.extractCache.size, 1)
+  chat.ready.set('stale-ready', { text: output, query: 'q', result: makeV2Result(0.65, 0.85) })
+
+  // Step 2: lowering gate to 0.55 invalidates extractCache and ready, re-querying bgClient at 0.55 and applying.
+  deps.settings.minConfidence = 0.55
+  const second = await onPreStep(deps, agent)
+  assert.equal(second.kind, 'applied')
+  assert.deepEqual(bgGates, [0.85, 0.55])
+  assert.equal(chat.ready.has('stale-ready'), false)
+
+  // Raising the gate: a cached 0.55-accepted result must not be reused once gate is raised to 0.85.
+  let tokens = 10_000
+  const raised = fakeStepEnv({
+    totalTokens: () => tokens,
+    settings: { minConfidence: 0.55 },
+    compress: async req => makeV2Result(0.65, req.policy?.minConfidence ?? 0.7),
+    bgCompress: async req => makeV2Result(0.65, req.policy?.minConfidence ?? 0.7),
+  })
+  const below = await onPreStep(raised.deps, raised.agent)
+  assert.deepEqual(below, { kind: 'skipped', reason: 'below_activation' })
+  const raisedChat = raised.stats.get(raised.session)!
+  const itemKeyForResult = `${raised.resultEvent.seq}:${raised.output.length}`
+  raisedChat.extractCache.set(itemKeyForResult, Promise.resolve(makeV2Result(0.65, 0.55)))
+  raisedChat.ready.set('accepted-at-0.55', { text: raised.output, query: 'q', result: makeV2Result(0.65, 0.55) })
+
+  tokens = 60_000
+  raised.deps.settings.minConfidence = 0.85
+  const afterRaise = await onPreStep(raised.deps, raised.agent)
+  assert.deepEqual(afterRaise, { kind: 'skipped', reason: 'not_confident' })
+  assert.equal(raisedChat.ready.has('accepted-at-0.55'), false)
+})
+
+test('changing unrelated settings does not invalidate declined, extractCache, or ready', async () => {
+  let calls = 0
+  const { session, stats, deps, agent, output } = fakeStepEnv({
+    settings: { minConfidence: 0.85, activation: 0.75, share: 0.35 },
+    compress: async req => {
+      calls++
+      return makeV2Result(0.65, req.policy?.minConfidence ?? 0.7)
+    },
+  })
+
+  await onPreStep(deps, agent)
+  assert.equal(calls, 1)
+  const chat = stats.get(session)!
+  chat.extractCache.set('keep-me', Promise.resolve(undefined))
+  chat.ready.set('keep-ready', { text: output, query: 'q', result: makeV2Result(0.65, 0.85) })
+
+  deps.settings.activation = 0.6
+  deps.settings.share = 0.25
+  await onPreStep(deps, agent)
+  assert.equal(calls, 1, 'declined result is not re-asked when gate and policy did not change')
+  assert.equal(chat.extractCache.has('keep-me'), true)
+  assert.equal(chat.ready.has('keep-ready'), true)
 })
