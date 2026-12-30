@@ -56,7 +56,7 @@ function repeatsByBrace(pattern: string, i: number): boolean {
 }
 
 export function riskyPattern(pattern: string): boolean {
-  if (/\\[1-9k]/.test(pattern) || /\(\?<?[=!]/.test(pattern)) return true
+  if (/\\[1-9k]/.test(pattern)) return true
   const stack: Array<{ repeated: boolean; alternation: boolean; branches: number }> = []
   let cur = { repeated: false, alternation: false, branches: 1 }
   let unbounded = 0
@@ -76,6 +76,10 @@ export function riskyPattern(pattern: string): boolean {
     }
     if (ch === '[') inClass = true
     else if (ch === '(') {
+      if (pattern[i + 1] === '?') {
+        const after = pattern[i + 2]
+        if (after === '=' || after === '!' || (after === '<' && (pattern[i + 3] === '=' || pattern[i + 3] === '!'))) return true
+      }
       stack.push(cur)
       cur = { repeated: false, alternation: false, branches: 1 }
     } else if (ch === ')') {
