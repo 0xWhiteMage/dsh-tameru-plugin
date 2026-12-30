@@ -27,12 +27,44 @@ async function shortenedChat() {
 
 const original = (w: any, ref: number): string => textOnly(w.session.eventAt(ref).data.message)!
 
+const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
+const makeSession = (line: string) => {
+  const events = [
+    { seq: 0, type: 'tool/result', data: { message: message(line) } },
+    { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
+  ]
+  return { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
+}
+
 test('riskyPattern refuses a repeated group with an optional part and allows fixed-length repeats', () => {
   // `(a?b?)+` partitions one string exponentially many ways: a catastrophic-backtracking pattern the guard used to miss
   for (const risky of ['(a?b?)+x', '(a?)+x', '(colou?r)+', '(a\\d?)*y', '(a\\(?)*x', '((a?b?){0,1})*x']) assert.equal(riskyPattern(risky), true, risky)
   // `?` straight after `(` is group syntax, not a quantifier; fixed-length groups, a few top-level optionals and
   // single-use groups (`{0,1}`, `{1}` can match at most once) stay allowed
   for (const fine of ['(?:abc)+def', 'https?://', 'a?b?c', '(foo|bar)', '(a?b?){0,1}', '(a+){1}x', 'a??b{0,1}?c']) assert.equal(riskyPattern(fine), false, fine)
+})
+
+test('riskyPattern allows a fixed count on one atom inside a repeated group', () => {
+  for (const fine of ['(\\d{2}:){2}\\d{2}', '[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}', '([0-9a-f]{2}:){5}[0-9a-f]{2}',
+    '(?:\\d{3},)+', '(a{2,2}b)*c', '(\\){2}x)+', '(a{2}?b)+']) assert.equal(riskyPattern(fine), false, fine)
+  // any variable length inside the repeated group stays refused, also beside a fixed count
+  for (const risky of ['(a{1,2})+b', '(a{2,})+b', '(a{2,3}){4}b', '(a+)+b', '(a*){5}b', '(a?){5}b', '(a{2}b+)+c', '(a{2}b?)+c', '(a{2}|a{3})+b',
+    // measured about 20 s in one `test` on a 600-character line when nested counted groups were allowed
+    '((((((((a{1}){1}){1}){1}){1}){1}){1}){1})*'.repeat(2) + 'b', '((a{2}){2})+b', '((a){1})+b']) assert.equal(riskyPattern(risky), true, risky)
+})
+
+test('grep finds fixed-width timestamps, UUIDs and MAC addresses in an original', () => {
+  const session = makeSession(['at 12:34:56 start', 'id 123e4567-e89b-12d3-a456-426614174000', 'mac 0a:1b:2c:3d:4e:5f', 'nothing here'].join('\n'))
+  for (const [pattern, line] of [
+    ['(\\d{2}:){2}\\d{2}', '1: at 12:34:56 start'],
+    ['[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}', '2: id 123e4567-e89b-12d3-a456-426614174000'],
+    ['([0-9a-f]{2}:){5}[0-9a-f]{2}', '3: mac 0a:1b:2c:3d:4e:5f'],
+  ] as const) {
+    const found = grepOriginal(session, 0, pattern)
+    assert.ok(found.ok, pattern)
+    assert.equal(found.matches, 1)
+    assert.equal(found.text.split('\n')[0], line)
+  }
 })
 
 test('riskyPattern refuses a long run of optional parts, which partitions a line polynomially in its length', () => {
@@ -116,14 +148,6 @@ test('grep reads only what Tameru shortened and refuses bad or dangerous pattern
 })
 
 test('grep scan and display bounds count astral characters whole', () => {
-  const message = (text: string) => ({ role: 'tool', content: [{ type: 'text', text }], source: { kind: 'tool', name: 'bash' } })
-  const makeSession = (line: string) => {
-    const events = [
-      { seq: 0, type: 'tool/result', data: { message: message(line) } },
-      { seq: 1, type: 'tool/result', data: { message: message(`${SHORTENED_PREFIX}1 character]\nshort`) }, sourceEventSeqs: [0] },
-    ]
-    return { seq: 2, surface: { nodes: [1] }, eventAt: (seq: number) => events[seq] } as any
-  }
   const atScanBoundary = grepOriginal(makeSession('a'.repeat(599) + '😀 needle'), 0, '😀')
   assert.ok(atScanBoundary.ok)
   assert.equal(atScanBoundary.ok ? atScanBoundary.matches : 0, 1)
