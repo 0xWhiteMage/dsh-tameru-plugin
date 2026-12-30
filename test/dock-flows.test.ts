@@ -138,13 +138,14 @@ function textOf(child: Child): string {
 async function dock(
   t: TestContext,
   respond: (request: RequestBody) => Response | Promise<Response>,
-  stateExtraOrResponse: Record<string, unknown> | (() => Response | Promise<Response>) = {},
+  stateExtraOrResponse: Record<string, unknown> | Array<Record<string, unknown>> | (() => Response | Promise<Response>) = {},
   initialPins: string[] = ['Keep the build log'],
   effective: Record<string, unknown> = { shorten: true, channel: 'stable', policy: 'every-step', minConfidence: 0.7 },
   interceptPins = true,
 ) {
   const stateResponse = typeof stateExtraOrResponse === 'function' ? stateExtraOrResponse : undefined
-  const stateExtra = typeof stateExtraOrResponse === 'function' ? {} : stateExtraOrResponse
+  const stateItems = Array.isArray(stateExtraOrResponse) ? stateExtraOrResponse : undefined
+  const stateExtra = typeof stateExtraOrResponse === 'object' && stateExtraOrResponse !== null && !Array.isArray(stateExtraOrResponse) ? stateExtraOrResponse : {}
   const cleanups: Cleanup = []
   t.after(() => { for (const cleanup of cleanups.reverse()) cleanup() })
   const actions: RequestBody[] = []
@@ -171,7 +172,7 @@ async function dock(
         ok: true, live: true, python: '/python', engine: { state: 'idle' }, settings: { values: { shorten: true, minConfidence: 0.7 } },
         effective: { ...effective },
         pins, limits: { pins: 5, pinChars: 300 },
-        items: [{ ref: 7, tool: 'bash', label: 'npm test', state: 'shortened', onSurface: true, originalChars: 2000, shownChars: 200 }],
+        items: (stateItems ?? [{ ref: 7, tool: 'bash', label: 'npm test', state: 'shortened', onSurface: true, originalChars: 2000, shownChars: 200 }]).map(item => ({ ...item })),
         ...stateExtra,
       })
     }
@@ -814,4 +815,134 @@ test('pin and hold action errors stay visible when the engine is disabled and re
   const resultsCardText = textOf(requireNode(render(), withId('tameru-card')))
   assert.match(resultsCardText, /Details: reference 7 was summarised away/)
   assert.match(resultsCardText, /The engine failed several times/)
+})
+
+function keepButtonIn(container: Element): Element {
+  const keepComp = requireNode(container, node => typeof node.type === 'function' && typeof node.props.act === 'function' && node.props.item !== undefined)
+  let rendered = (keepComp.type as View)(keepComp.props)
+  while (typeof rendered.type === 'function') {
+    const children = rendered.children.length === 1 ? rendered.children[0] : rendered.children
+    rendered = (rendered.type as View)({ ...rendered.props, children })
+  }
+  return rendered
+}
+
+test('double-clicking Keep or Kept in Results sends one hold request per ref, disables only that row while in flight, and keeps the confirmation notice', async t => {
+  const items = [
+    { ref: 7, tool: 'bash', label: 'npm test', state: 'shortened', onSurface: true, originalChars: 2000, shownChars: 200 },
+    { ref: 8, tool: 'read', label: 'index.tsx', state: 'shortened', onSurface: true, originalChars: 3000, shownChars: 300 },
+  ]
+  const pending = new Map<number, ReturnType<typeof Promise.withResolvers<Response>>>()
+  const { actions, render } = await dock(t, request => {
+    assert.equal(request.endpoint, 'hold')
+    const ref = Number(request.payload.ref)
+    const op = String(request.payload.op)
+    const item = items.find(entry => entry.ref === ref)!
+    if (op === 'keep' && item.state === 'kept') return Response.json({ ok: false, error: `reference ${ref} is already kept in full` })
+    if (op === 'unkeep' && item.state === 'shortened') return Response.json({ ok: false, error: `reference ${ref} is already shortened` })
+    const deferred = Promise.withResolvers<Response>()
+    pending.set(ref, deferred)
+    return deferred.promise
+  }, items)
+  requireNode(render(), withId('tameru-launch-results')).props.onClick()
+  render()
+
+  const rowButton = (ref: number) => {
+    const row = requireNode(render(), node => typeof node.type === 'function' && typeof node.props.open === 'function' && node.props.item?.ref === ref)
+    return keepButtonIn((row.type as View)(row.props))
+  }
+
+  // Double-click Keep on ref 7 before state refreshes
+  const btn7 = rowButton(7)
+  assert.equal(Boolean(btn7.props.disabled), false)
+  btn7.props.onClick()
+  btn7.props.onClick()
+  assert.equal(actions.length, 1)
+  assert.deepEqual(actions[0], { endpoint: 'hold', payload: { sessionId: 'chat', op: 'keep', ref: 7 } })
+  assert.equal(rowButton(7).props.disabled, true)
+
+  // Ref 8 remains enabled and can be acted on independently while ref 7 is in flight
+  const btn8 = rowButton(8)
+  assert.equal(Boolean(btn8.props.disabled), false)
+  btn8.props.onClick()
+  assert.equal(actions.length, 2)
+  assert.equal(rowButton(8).props.disabled, true)
+
+  // Resolve ref 7's keep request
+  items[0]!.state = 'kept'
+  pending.get(7)!.resolve(Response.json({ ok: true }))
+  await setImmediate()
+  const treeAfterKeep = render()
+  assert.equal(find(treeAfterKeep, withClass('tameru-star problem')), undefined)
+  assert.ok(find(treeAfterKeep, node => node.props.role === 'status'))
+  assert.equal(Boolean(rowButton(7).props.disabled), false)
+  assert.ok(rowButton(7).children.includes('Kept'))
+
+  // Double-click Kept on ref 7 before state refreshes
+  const keptBtn7 = rowButton(7)
+  keptBtn7.props.onClick()
+  keptBtn7.props.onClick()
+  assert.equal(actions.length, 3)
+  assert.deepEqual(actions[2], { endpoint: 'hold', payload: { sessionId: 'chat', op: 'unkeep', ref: 7 } })
+  assert.equal(rowButton(7).props.disabled, true)
+
+  // Resolve ref 7's unkeep and ref 8's keep
+  items[0]!.state = 'shortened'
+  pending.get(7)!.resolve(Response.json({ ok: true }))
+  items[1]!.state = 'kept'
+  pending.get(8)!.resolve(Response.json({ ok: true }))
+  await setImmediate()
+  const finalTree = render()
+  assert.equal(find(finalTree, withClass('tameru-star problem')), undefined)
+  assert.equal(Boolean(rowButton(7).props.disabled), false)
+  assert.equal(Boolean(rowButton(8).props.disabled), false)
+})
+
+test('double-clicking Keep inside Viewer sends one hold request, disables the button while in flight, and re-enables after failure', async t => {
+  let holdCall = 0
+  let deferred = Promise.withResolvers<Response>()
+  const { actions, render, mountView } = await dock(t, request => {
+    if (request.endpoint === 'view') return page('short extract', 13)
+    assert.equal(request.endpoint, 'hold')
+    holdCall++
+    return deferred.promise
+  })
+  requireNode(render(), withId('tameru-launch-results')).props.onClick()
+  render()
+  const row = requireNode(render(), node => typeof node.type === 'function' && typeof node.props.open === 'function')
+  requireNode((row.type as View)(row.props), withClass('tameru-rowmain')).props.onClick()
+  render()
+
+  const viewerKeep = () => {
+    const card = requireNode(render(), withId('tameru-card'))
+    const viewer = requireNode(card, node => typeof node.props.onBack === 'function')
+    const renderViewer = mountView(viewer)
+    return keepButtonIn(renderViewer())
+  }
+
+  // Double-click Keep inside Viewer
+  const btn = viewerKeep()
+  assert.equal(Boolean(btn.props.disabled), false)
+  btn.props.onClick()
+  btn.props.onClick()
+  const holdActions = () => actions.filter(a => a.endpoint === 'hold')
+  assert.equal(holdCall, 1)
+  assert.equal(holdActions().length, 1)
+  assert.equal(viewerKeep().props.disabled, true)
+
+  // Fail the first request and confirm the button re-enables for retry
+  deferred.resolve(Response.json({ ok: false, error: 'engine busy' }))
+  await setImmediate()
+  assert.ok(find(render(), withClass('tameru-star problem')))
+  assert.equal(Boolean(viewerKeep().props.disabled), false)
+
+  // Retry succeeds and clears the problem
+  deferred = Promise.withResolvers<Response>()
+  viewerKeep().props.onClick()
+  assert.equal(holdCall, 2)
+  assert.equal(viewerKeep().props.disabled, true)
+  deferred.resolve(Response.json({ ok: true }))
+  await setImmediate()
+  assert.equal(find(render(), withClass('tameru-star problem')), undefined)
+  assert.equal(Boolean(viewerKeep().props.disabled), false)
 })

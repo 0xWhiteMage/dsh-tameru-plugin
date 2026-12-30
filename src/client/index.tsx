@@ -80,7 +80,7 @@ button.tameru-phrase:hover { background: var(--t-hover); color: var(--t-fg2); }
 .tameru-act { flex: none; width: 72px; display: flex; justify-content: flex-end; }
 .tameru-act .next { font-size: var(--t-fs-s); line-height: var(--t-lh-s); color: var(--t-fg3); padding-right: 8px; }
 .tameru-keep { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 8px; border-radius: 999px; font-size: var(--t-fs-s); line-height: var(--t-lh-s); color: var(--t-fg3); }
-.tameru-keep:hover { background: var(--t-hover); color: var(--t-fg2); } .tameru-keep.on { color: var(--t-fg1); }
+.tameru-keep:hover:not(:disabled) { background: var(--t-hover); color: var(--t-fg2); } .tameru-keep.on { color: var(--t-fg1); } .tameru-keep:disabled { opacity: .55; cursor: default; }
 .tameru-cap { display: flex; align-items: center; margin-bottom: 2px; font-size: var(--t-fs-s); line-height: var(--t-lh-s); color: var(--t-fg3); }
 .tameru-cap span:first-child { flex: 1; } .tameru-cap .cell { flex: none; width: 96px; text-align: right; margin-right: 28px; } .tameru-cap .spacer { flex: none; width: 72px; }
 .tameru-divider { margin: 8px 8px 4px; color: var(--t-fg3); font-size: var(--t-fs-s); line-height: var(--t-lh-s); }
@@ -179,9 +179,9 @@ function IconButton(props: { icon: any; label: string; tip?: string; id?: string
 }
 
 /** The one Keep control: lock plus word, and the same in the row and the viewer. */
-function KeepButton({ item, t, act }: { item: Json; t: Copy; act: (op: string, ref: number) => void }) {
+function KeepButton({ item, t, act, disabled = false }: { item: Json; t: Copy; act: (op: string, ref: number) => void; disabled?: boolean }) {
   const kept = item.state === 'kept' || item.state === 'restored'
-  const button = h('button', { type: 'button', className: `tameru-keep${kept ? ' on' : ''}`, 'aria-label': kept ? `${t.kept}: ${t.releaseTip}` : `${t.keep} ${item.tool}`, onClick: () => act(kept ? 'unkeep' : 'keep', item.ref) },
+  const button = h('button', { type: 'button', className: `tameru-keep${kept ? ' on' : ''}`, 'aria-label': kept ? `${t.kept}: ${t.releaseTip}` : `${t.keep} ${item.tool}`, disabled, onClick: () => act(kept ? 'unkeep' : 'keep', item.ref) },
     h(Drawn, { name: kept ? 'lockFilled' : 'lock' }), kept ? t.kept : t.keep)
   return kept ? h(Tip, { label: t.releaseTip }, button) : button
 }
@@ -195,7 +195,7 @@ function Sizes({ item, t }: { item: Json; t: Copy }) {
   return item.cutByHarness ? h(Tip, { label: t.trimmed }, group) : group
 }
 
-function Row({ item, t, act, open }: { item: Json; t: Copy; act: (op: string, ref: number) => void; open: () => void }) {
+function Row({ item, t, act, busy, open }: { item: Json; t: Copy; act: (op: string, ref: number) => void; busy?: boolean; open: () => void }) {
   return h('div', { className: 'tameru-row' },
     h('button', { type: 'button', className: 'tameru-rowmain', onClick: open },
       h('span', { className: 'tameru-tool' }, item.tool || '—'),
@@ -203,10 +203,10 @@ function Row({ item, t, act, open }: { item: Json; t: Copy; act: (op: string, re
       h(Sizes, { item, t }),
       h('span', { className: 'tameru-rowgo', 'aria-hidden': true }, h(Icon, { name: 'right', size: 12 }))),
     h('span', { className: 'tameru-act' },
-      item.queued ? h(Tip, { label: t.waitingTip }, h('span', { className: 'next' }, t.nextStep)) : h(KeepButton, { item, t, act })))
+      item.queued ? h(Tip, { label: t.waitingTip }, h('span', { className: 'next' }, t.nextStep)) : h(KeepButton, { item, t, act, disabled: busy })))
 }
 
-function Viewer({ item, sessionId, t, act, notice, problem, onBack, onClose }: { item: Json; sessionId: string; t: Copy; act: (op: string, ref: number) => void; notice: string; problem: any; onBack: () => void; onClose: () => void }) {
+function Viewer({ item, sessionId, t, act, busy, notice, problem, onBack, onClose }: { item: Json; sessionId: string; t: Copy; act: (op: string, ref: number) => void; busy?: boolean; notice: string; problem: any; onBack: () => void; onClose: () => void }) {
   const [side, setSide] = useState<'shown' | 'original'>(lastSide)
   const [pages, setPages] = useState<Json[]>([])
   const [error, setError] = useState('')
@@ -252,7 +252,7 @@ function Viewer({ item, sessionId, t, act, notice, problem, onBack, onClose }: {
       h('div', { className: 'tameru-seg', role: 'group', 'aria-label': t.aiSees },
         h('button', { type: 'button', 'aria-pressed': side === 'shown', onClick: () => choose('shown') }, t.aiSees),
         h('button', { type: 'button', 'aria-pressed': side === 'original', onClick: () => choose('original') }, t.original)),
-      item.queued ? null : h(KeepButton, { item, t, act }),
+      item.queued ? null : h(KeepButton, { item, t, act, disabled: busy }),
       h(IconButton, { icon: 'close', label: t.close, onClick: onClose })),
     h('div', { className: 'tameru-body' },
       problem,
@@ -553,12 +553,31 @@ function Bar(props: Json) {
   }
   const goBack = (id: string) => { close(); setTimeout(() => (document.getElementById(id) ?? document.getElementById('tameru-strength') ?? document.getElementById('tameru-phrase'))?.focus(), 0) }
 
+  const [pendingHolds, setPendingHolds] = useState<ReadonlySet<string>>(() => new Set())
+  const holding = useRef<Set<string>>(new Set())
   const act = async (op: string, ref: number) => {
-    if (!sessionId) return
-    const r = await call('hold', { sessionId, op, ref }).catch(() => ({ ok: false, error: t.unreachable }))
-    if (current.current !== sessionId) return
-    if (r.ok) { setProblem(previous => (previous?.kind === 'hold' ? null : previous)); setNotice(op === 'unkeep' ? t.releaseConfirm : t.keepConfirm) } else { setNotice(''); setProblem({ kind: 'hold', raw: String(r.error) }) }
-    await load(undefined, true)
+    const asked = sessionId
+    if (!asked) return
+    const key = `${asked}:${ref}`
+    if (holding.current.has(key)) return
+    holding.current.add(key)
+    setPendingHolds(previous => { const next = new Set(previous); next.add(key); return next })
+    try {
+      const r = await call('hold', { sessionId: asked, op, ref }).catch(() => ({ ok: false, error: t.unreachable }))
+      if (current.current === asked) {
+        if (r.ok) { setProblem(previous => (previous?.kind === 'hold' ? null : previous)); setNotice(op === 'unkeep' ? t.releaseConfirm : t.keepConfirm) }
+        else { setNotice(''); setProblem({ kind: 'hold', raw: String(r.error) }) }
+        await load(undefined, true)
+      }
+    } finally {
+      holding.current.delete(key)
+      setPendingHolds(previous => {
+        if (!previous.has(key)) return previous
+        const next = new Set(previous)
+        next.delete(key)
+        return next
+      })
+    }
   }
   const send = async (patch: Json, revert: () => void) => {
     const r = await call('settings', { patch }).catch(() => ({ ok: false, error: t.unreachable }))
@@ -590,13 +609,14 @@ function Bar(props: Json) {
   const settingsProblem = live && problem?.kind === 'settings' ? renderBanner({ key: 'problem', detail: problem.raw }) : null
   const canOpen = live || problemLine !== null
 
+  const isHolding = (ref: number) => !!sessionId && pendingHolds.has(`${sessionId}:${ref}`)
   const results = !live ? null : (shortened.length === 0 && kept.length === 0)
     ? h('div', { className: 'tameru-line' }, state!.gauge ? t.empty[emptyReasonKey(state!.chat?.lastSkip, state!.gauge.tokens < state!.gauge.startsAt)] : t.gaugeReason(state!.gaugeUnavailable))
     : h(Fragment, null,
         shortened.length > 0 ? h('div', { className: 'tameru-cap' }, h('span', null), h('span', { className: 'cell' }, t.characters), h('span', { className: 'spacer' })) : null,
-        [...shortened].reverse().map(item => h(Row, { key: item.ref, item, t, act, open: () => setViewing(item.ref) })),
+        [...shortened].reverse().map(item => h(Row, { key: item.ref, item, t, act, busy: isHolding(item.ref), open: () => setViewing(item.ref) })),
         kept.length > 0 ? h('div', { className: 'tameru-divider' }, t.keptDivider(kept.length)) : null,
-        [...kept].reverse().map(item => h(Row, { key: item.ref, item, t, act, open: () => setViewing(item.ref) })))
+        [...kept].reverse().map(item => h(Row, { key: item.ref, item, t, act, busy: isHolding(item.ref), open: () => setViewing(item.ref) })))
 
   const onCardKey = (e: any) => {
     if (e.key === 'Escape' && !isComposingKey(e)) { setTimeout(() => (document.getElementById(`tameru-launch-${tab}`) ?? document.getElementById('tameru-strength') ?? document.getElementById('tameru-phrase'))?.focus(), 0); return }
@@ -609,7 +629,7 @@ function Bar(props: Json) {
   const card = open && anchored ? createPortal(
     h('div', { ref: cardRef, id: 'tameru-card', className: 'tameru-card', role: 'dialog', 'aria-modal': 'false', 'aria-label': t.card, onKeyDown: onCardKey,
       style: { left: anchored.left, bottom: anchored.bottom, width: anchored.width, height: Math.min(CARD_HEIGHT, anchored.maxHeight || CARD_HEIGHT) } },
-      viewed ? h(Viewer, { item: viewed, sessionId: sessionId!, t, act, notice, problem: problemLine, onBack: () => setViewing(null), onClose: close })
+      viewed ? h(Viewer, { item: viewed, sessionId: sessionId!, t, act, busy: isHolding(viewed.ref), notice, problem: problemLine, onBack: () => setViewing(null), onClose: close })
         : h(Fragment, null,
             h('div', { className: 'tameru-head' },
               h('div', { className: 'tameru-tabs', role: 'tablist', 'aria-label': t.tabsLabel },
