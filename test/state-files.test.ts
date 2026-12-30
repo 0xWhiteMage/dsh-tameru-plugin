@@ -279,3 +279,44 @@ test('readPrivate refuses a state file larger than MAX_PRIVATE_FILE_BYTES', { sk
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('loadSaved returns undefined for corrupt, empty, unsupported-version, or malformed settings.json', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tameru-state-'))
+  try {
+    const folder = join(root, 'tameru')
+    mkdirSync(folder, { mode: 0o700 })
+    const file = join(folder, 'settings.json')
+    assert.deepEqual(loadSaved(folder), {}, 'missing file reads as empty and writable')
+
+    const invalidCases: Array<[string, string]> = [
+      ['empty file', ''],
+      ['whitespace-only file', '   \n\t  '],
+      ['corrupt JSON', '{"version":2'],
+      ['JSON null root', 'null'],
+      ['JSON array root', '[]'],
+      ['JSON primitive root', '42'],
+      ['older version 1', '{"version":1,"settings":{"shorten":false}}'],
+      ['future version 3', '{"version":3,"settings":{"shorten":false}}'],
+      ['string version', '{"version":"2","settings":{}}'],
+      ['missing version', '{"settings":{}}'],
+      ['missing settings', '{"version":2}'],
+      ['null settings', '{"version":2,"settings":null}'],
+      ['array settings', '{"version":2,"settings":[]}'],
+      ['string settings', '{"version":2,"settings":"bad"}'],
+      ['number settings', '{"version":2,"settings":123}'],
+      ['boolean settings', '{"version":2,"settings":true}'],
+    ]
+    for (const [label, body] of invalidCases) {
+      writeFileSync(file, body, { mode: 0o600 })
+      assert.equal(loadSaved(folder), undefined, `${label}: loadSaved must return undefined`)
+      assert.deepEqual(readSaved(folder), {}, `${label}: readSaved still falls back to empty`)
+    }
+
+    writeFileSync(file, JSON.stringify({ version: 2, settings: {} }), { mode: 0o600 })
+    assert.deepEqual(loadSaved(folder), {}, 'valid empty v2 settings')
+    writeFileSync(file, JSON.stringify({ version: 2, settings: { share: 0.5 } }), { mode: 0o600 })
+    assert.deepEqual(loadSaved(folder), { share: 0.5 }, 'valid v2 settings')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

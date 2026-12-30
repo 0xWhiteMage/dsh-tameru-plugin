@@ -290,3 +290,40 @@ test('a settings patch that is present but not an object is refused, not silentl
     await p.close()
   }
 })
+
+test('corrupt or future-version settings.json is not overwritten on the next settings save', { skip }, async () => {
+  for (const [label, original] of [
+    ['corrupt JSON', '{"version":2,"settings":{"activation":0.5'],
+    ['future version', JSON.stringify({ version: 3, settings: { activation: 0.5, futureFlag: true } })],
+  ]) {
+    const w = await world()
+    const home = mkdtempSync(join(tmpdir(), 'tameru-api-'))
+    const saved = process.env.DSH_HOME
+    process.env.DSH_HOME = home
+    try {
+      const settingsPath = join(home, 'tameru', 'settings.json')
+      mkdirSync(join(home, 'tameru'), { recursive: true })
+      writeFileSync(settingsPath, original)
+      const { LocalSubprocessRuntime } = await load('@deepseek-ai/dsh-subprocess-local')
+      w.ctx.plugin(LocalSubprocessRuntime)
+      w.ctx.provide('commands')
+      w.ctx.set('commands', { register: () => {} })
+      w.ctx.plugin({ name, inject, apply }, { pythonPath: PYTHON })
+      await new Promise(resolve => setTimeout(resolve, 150))
+      const route = w.routes.get('/api/tameru')!
+      const reply = (await (await route.fetch(new Request('http://x/api/tameru', {
+        method: 'POST',
+        headers: JSON_TYPE,
+        body: JSON.stringify({ endpoint: 'settings', payload: { patch: { shorten: false } } }),
+      }))).json()) as Json
+      assert.equal(reply.ok, false, `${label}: save must be refused`)
+      assert.match(reply.error ?? '', /could not be read/, `${label}: error explains why save was refused`)
+      assert.equal(readFileSync(settingsPath, 'utf8'), original, `${label}: settings.json on disk must remain untouched`)
+    } finally {
+      if (saved === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = saved
+      await w.ctx.fiber.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
