@@ -129,10 +129,10 @@ function fakeGlobal(cleanups: Cleanup, name: string, value: unknown) {
 }
 
 function textOf(child: Child): string {
-  if (child == null || typeof child === 'boolean') return ''
   if (typeof child === 'string' || typeof child === 'number') return String(child)
   if (Array.isArray(child)) return child.map(textOf).join('')
-  return textOf(child.children)
+  if (child && typeof child === 'object') return textOf(child.children)
+  return ''
 }
 
 async function dock(
@@ -141,6 +141,7 @@ async function dock(
   stateExtraOrResponse: Record<string, unknown> | (() => Response | Promise<Response>) = {},
   initialPins: string[] = ['Keep the build log'],
   effective: Record<string, unknown> = { shorten: true, channel: 'stable', policy: 'every-step', minConfidence: 0.7 },
+  interceptPins = true,
 ) {
   const stateResponse = typeof stateExtraOrResponse === 'function' ? stateExtraOrResponse : undefined
   const stateExtra = typeof stateExtraOrResponse === 'function' ? {} : stateExtraOrResponse
@@ -175,11 +176,11 @@ async function dock(
       })
     }
     actions.push(request)
-    if (request.endpoint === 'pin') {
+    if (interceptPins && request.endpoint === 'pin') {
       pins = [...pins, String(request.payload.text)]
       return Response.json({ ok: true })
     }
-    if (request.endpoint === 'unpin') {
+    if (interceptPins && request.endpoint === 'unpin') {
       pins = pins.filter((_, index) => index + 1 !== request.payload.position)
       return Response.json({ ok: true })
     }
@@ -762,4 +763,55 @@ test('card Escape during IME composition keeps the card open, preserves the pin 
   fireEscape({ isComposing: false, keyCode: 27 })
   assert.equal(find(render(), withId('tameru-card')), undefined, 'card closes on non-composing Escape')
   assert.deepEqual(focused, ['tameru-launch-pins'])
+})
+
+test('settings save errors stay visible inside the card and strength popover when Python is missing', async t => {
+  const { render, mountView } = await dock(t, request => {
+    assert.equal(request.endpoint, 'settings')
+    return Response.json({ ok: false, error: 'invalid python path' })
+  }, { python: null })
+  requireNode(render(), withId('tameru-launch-results')).props.onClick()
+  render()
+  requireNode(render(), withId('tameru-tab-settings')).props.onClick()
+  const settings = requireNode(requireNode(render(), withId('tameru-card')), node => typeof node.props.send === 'function')
+  const renderSettings = mountView(settings)
+  requireNode(renderSettings(), button('Reset overrides')).props.onClick()
+  await setImmediate()
+  const card = requireNode(render(), withId('tameru-card'))
+  const cardText = textOf(card)
+  assert.match(cardText, /That change did not apply\./)
+  assert.match(cardText, /Details: invalid python path/)
+  assert.match(cardText, /Python 3\.10 or newer was not found/)
+  const menu = requireNode(render(), node => typeof node.props.onPick === 'function')
+  assert.match(textOf(menu.props.problem), /Details: invalid python path/)
+  assert.doesNotMatch(textOf(menu.props.problem), /Python 3\.10 or newer was not found/)
+})
+
+test('pin and hold action errors stay visible when the engine is disabled and retrying', async t => {
+  const { render, mountView } = await dock(t, request => {
+    if (request.endpoint === 'pin') return Response.json({ ok: false, error: 'cannot save pins' })
+    if (request.endpoint === 'hold') return Response.json({ ok: false, error: 'reference 7 was summarised away' })
+    assert.fail(`unexpected ${request.endpoint}`)
+  }, { engine: { state: 'disabled' } }, undefined, undefined, false)
+  requireNode(render(), withId('tameru-launch-pins')).props.onClick()
+  render()
+  const pins = requireNode(render(), node => typeof node.props.refresh === 'function')
+  const renderPins = mountView(pins)
+  requireNode(renderPins(), withId('tameru-pin-input')).props.onChange({ target: { value: 'Keep tests' } })
+  requireNode(renderPins(), withId('tameru-pin-input')).props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  await setImmediate()
+  const pinsCardText = textOf(requireNode(render(), withId('tameru-card')))
+  assert.match(pinsCardText, /Details: cannot save pins/)
+  assert.match(pinsCardText, /The engine failed several times/)
+
+  requireNode(render(), withId('tameru-tab-results')).props.onClick()
+  const row = requireNode(render(), node => typeof node.type === 'function' && typeof node.props.open === 'function')
+  const renderRow = mountView(row)
+  const keepButton = requireNode(renderRow(), node => typeof node.type === 'function' && typeof node.props.act === 'function')
+  const renderKeep = mountView(keepButton)
+  requireNode(renderKeep(), withClass('tameru-keep')).props.onClick()
+  await setImmediate()
+  const resultsCardText = textOf(requireNode(render(), withId('tameru-card')))
+  assert.match(resultsCardText, /Details: reference 7 was summarised away/)
+  assert.match(resultsCardText, /The engine failed several times/)
 })

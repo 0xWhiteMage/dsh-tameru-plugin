@@ -129,6 +129,26 @@ export function statusOf(state: Json | null, failed: boolean, problem: boolean):
   return { key: 'idle', tone: 'idle' }
 }
 
+export type ProblemBanner =
+  | { key: 'notConnected' | 'notRunning' | 'notRunningRetrying' }
+  | { key: 'problem'; detail: string }
+
+/** The problem banner(s) inside the card: an action or host error is never hidden by a missing Python or resting engine. */
+export function problemBanners(
+  status: Status,
+  state: Json | null,
+  problem: { kind: string; raw: string } | null,
+): ProblemBanner[] {
+  const banners: ProblemBanner[] = []
+  const live = state?.live === true
+  const detail = live ? (problem?.raw ?? (typeof state?.failure === 'string' && state.failure ? state.failure : undefined)) : undefined
+  if (detail !== undefined) banners.push({ key: 'problem', detail })
+  if (status.key === 'notConnected' || status.key === 'notRunning' || status.key === 'notRunningRetrying') {
+    banners.push({ key: status.key })
+  }
+  return banners
+}
+
 /** The gauge's numbers as fractions of the context window. The host's own meter gives the fill when it has one; the ticks come from the plugin. */
 export function gaugeOf(pressure: Json | undefined, state: Json | null): { percent: number; starts?: number; compacts?: number } | undefined {
   const used = pressure?.projectedTokens ?? pressure?.pressureTokens ?? state?.gauge?.tokens

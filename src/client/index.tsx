@@ -3,7 +3,7 @@
 // move. The rules are docs/PLUGIN-UI.md in the engine repository, shared with the Hermes plugin. Every class is `tameru-*`.
 import { createPortal } from 'react-dom'
 import { Component, useCallback, useEffect, useRef, useState } from 'react'
-import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, switchChannel, writeTab, type Json, type StrengthId, type TabId, pinChars } from './model.ts'
+import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, problemBanners, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, switchChannel, writeTab, type Json, type ProblemBanner, type StrengthId, type TabId, pinChars } from './model.ts'
 import { copy, type Copy } from './text.ts'
 import { Drawn, Fragment, Icon, Ring, Tip, focusables, h, isComposingKey, useAnchor, useDismiss } from './ui.ts'
 
@@ -581,11 +581,13 @@ function Bar(props: Json) {
   const pinCount = live ? pinsOf(state).length : 0
   const viewed = viewing === null ? undefined : [...shortened, ...kept].find(item => item.ref === viewing)
   const tabs: TabId[] = ['results', 'pins', 'settings']
-  const problemLine = status.tone === 'problem' && live || status.key === 'notConnected' || status.key === 'notRunning' || status.key === 'notRunningRetrying'
-    ? h('div', { className: 'tameru-line problem' }, h(Icon, { name: 'warn', size: 13 }), h('span', null,
-        status.key === 'notRunning' ? t.problems.notRunning : status.key === 'notRunningRetrying' ? t.problems.notRunningRetrying : status.key === 'notConnected' ? t.problems.notConnected : t.problems.problem,
-        status.key === 'problem' ? h('small', null, `${t.problems.details} ${problem?.raw ?? state?.failure ?? ''}`) : null))
-    : null
+  const banners = problemBanners(status, state, problem)
+  const renderBanner = (banner: ProblemBanner) =>
+    h('div', { key: banner.key, className: 'tameru-line problem' }, h(Icon, { name: 'warn', size: 13 }), h('span', null,
+      banner.key === 'notRunning' ? t.problems.notRunning : banner.key === 'notRunningRetrying' ? t.problems.notRunningRetrying : banner.key === 'notConnected' ? t.problems.notConnected : t.problems.problem,
+      banner.key === 'problem' ? h('small', null, `${t.problems.details} ${banner.detail}`) : null))
+  const problemLine = banners.length > 0 ? h(Fragment, null, banners.map(renderBanner)) : null
+  const settingsProblem = live && problem?.kind === 'settings' ? renderBanner({ key: 'problem', detail: problem.raw }) : null
   const canOpen = live || problemLine !== null
 
   const results = !live ? null : (shortened.length === 0 && kept.length === 0)
@@ -655,7 +657,7 @@ function Bar(props: Json) {
         h('span', { className: 'tameru-sep', 'aria-hidden': true }),
         h('div', { className: 'tameru-controls' },
           beta ? h(Tip, { label: t.betaTip }, h('span', { className: 'tameru-beta' }, t.beta)) : null,
-          strength !== null ? h(StrengthMenu, { current: strength, t, onPick: pick, state, send, problem: problem?.kind === 'settings' ? problemLine : null }) : null,
+          strength !== null ? h(StrengthMenu, { current: strength, t, onPick: pick, state, send, problem: settingsProblem }) : null,
           h('button', { type: 'button', id: 'tameru-launch-results', className: `tameru-launch${open && tab === 'results' ? ' on' : ''}`, 'aria-expanded': open && tab === 'results', 'aria-controls': open ? 'tameru-card' : undefined, 'aria-label': `${t.tabShortened}, ${shortened.length}`, onKeyDown: launcherKey('results'), onClick: () => launch('results') },
             h(Icon, { name: 'list' }), String(shortened.length)),
           h('button', { type: 'button', id: 'tameru-launch-pins', className: `tameru-launch${open && tab === 'pins' ? ' on' : ''}`, 'aria-expanded': open && tab === 'pins', 'aria-controls': open ? 'tameru-card' : undefined, 'aria-label': `${t.tabPins}, ${pinCount}`, onKeyDown: launcherKey('pins'), onClick: () => launch('pins') },
