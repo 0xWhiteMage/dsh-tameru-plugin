@@ -681,7 +681,7 @@ interface FileShape {
  */
 export function filePins(directory: string, now: () => number = Date.now): PinStore {
   const path = join(directory, 'pins.json')
-  // `undefined` when the file is there but could not be read: a change then stops rather than start from nothing
+  // `undefined` when the file is there but could not be read or parsed: a change then stops rather than start from nothing
   const load = (): FileShape | undefined => {
     let text: string | undefined
     try {
@@ -689,16 +689,17 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
     } catch {
       return undefined
     }
+    if (text === undefined) return { version: 1, chats: Object.create(null) }
     try {
-      const parsed = JSON.parse(text ?? '') as FileShape
+      const parsed = JSON.parse(text) as FileShape
       // chat ids come from outside: a null-prototype map keeps an id like `__proto__` an ordinary key
       if (parsed?.version === 1 && typeof parsed.chats === 'object' && parsed.chats !== null && !Array.isArray(parsed.chats)) return { version: 1, chats: Object.assign(Object.create(null), Object.fromEntries(Object.entries(parsed.chats).filter(([, chat]) => typeof chat === 'object' && chat !== null && typeof chat.updated === 'number'))) }
     } catch {
-      // missing or damaged: start empty
+      // damaged JSON: refuse to overwrite on change
     }
-    return { version: 1, chats: Object.create(null) }
+    return undefined
   }
-  const read = (): FileShape => load() ?? { version: 1, chats: {} }
+  const read = (): FileShape => load() ?? { version: 1, chats: Object.create(null) }
   const write = (data: FileShape): string | undefined => {
     try {
       const entries = Object.entries(data.chats).sort((a, b) => b[1].updated - a[1].updated).slice(0, MAX_CHATS)
