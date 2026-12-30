@@ -28,22 +28,20 @@ import {
   type SessionLike,
 } from './shorten.ts'
 import { codePointLength, measureContent, pruneContent, stockKeptChars, type StockPruneConfig } from './stub.ts'
-import { rootOf } from './originals.ts'
+import { RESTORE_REPLIES, isStockCut, isTameruReplacement, rootOf } from './originals.ts'
 import {
   KEPT_PREFIX,
   READ_TOOL,
   RESTORED_PREFIX,
-  alreadyShortened,
+  SHORTENED_PREFIX,
   buildQuery,
   contentBlocks,
   hasSpillNotice,
   queryPartsFor,
   textOnly,
-  touchedByTameru,
   type Message,
   type SessionEvent,
 } from './messages.ts'
-import { RESTORE_REPLIES } from './originals.ts'
 import type { CompressResult, PlanCandidate, PlanItem, PlanReply, PlanRequest } from '../shared/protocol.ts'
 
 /** What a plan pass needs of the engine client: `compress` for candidates, `plan` (protocol 3) for the moment itself. */
@@ -198,7 +196,9 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
       if (fired >= PRECOMPUTE_MAX) break
       const key = itemKey(item.seq, item.chars)
       const text = item.text
-      if (text === undefined || codePointLength(text) > TOO_LARGE_CHARS || alreadyShortened(text) || hasSpillNotice(text)) continue
+      if (text === undefined || codePointLength(text) > TOO_LARGE_CHARS || hasSpillNotice(text)) continue
+      const ours = isTameruReplacement(session, item.seq)
+      if ((ours && (text.startsWith(KEPT_PREFIX) || text.startsWith(SHORTENED_PREFIX) || text.startsWith(RESTORED_PREFIX))) || isStockCut(session, item.seq)) continue
       if (item.message.isError === true || item.message.source?.name === READ_TOOL) continue
       if (pass.extractCache.has(key) || pass.declined?.has(key)) continue
       rememberExtract(pass.extractCache, key, bg.compress({
@@ -218,27 +218,26 @@ export async function planPass(pass: PlanPassContext): Promise<PassOutcome> {
     await (async () => {
       const key = itemKey(item.seq, item.chars)
       const text = item.text
-      if (text === undefined || alreadyShortened(text) || hasSpillNotice(text)) return
+      if (text === undefined || hasSpillNotice(text)) return
+      const sources = (item.event as unknown as { sourceEventSeqs?: number[] }).sourceEventSeqs
+      const ours = isTameruReplacement(session, item.seq)
+      if ((ours && (text.startsWith(KEPT_PREFIX) || text.startsWith(SHORTENED_PREFIX))) || isStockCut(session, item.seq)) return
+      let sourceText = text
+      if (ours && text.startsWith(RESTORED_PREFIX)) {
+        const replies = entries.filter(later => later.message.role === 'assistant' && later.seq > item.seq).length
+        const cited = sources?.[0] === undefined ? undefined : session.eventAt(sources[0])
+        const citedText = cited?.type === 'tool/result' && cited.data.message ? textOnly(cited.data.message as Message) : undefined
+        if (replies < RESTORE_REPLIES || citedText === undefined) return
+        sourceText = citedText
+        item.origin = sources![0]!
+      }
       // The header above already carries it: no engine call is sent for a result past either limit.
-      if (codePointLength(text) > TOO_LARGE_CHARS || overWireCap({ text, query: '', preset: ENGINE_PRESET, anchorErrors: ANCHOR_ERRORS, redactSecrets: REDACT_SECRETS })) {
+      if (codePointLength(sourceText) > TOO_LARGE_CHARS || overWireCap({ text: sourceText, query: '', preset: ENGINE_PRESET, anchorErrors: ANCHOR_ERRORS, redactSecrets: REDACT_SECRETS })) {
         item.ask = 'too_large'
         return
       }
       if (item.message.isError === true || item.message.source?.name === READ_TOOL) return
       if (pass.declined?.has(key)) return
-      // a restored result stays in full for a few replies, then is an ordinary candidate again, from its original text
-      const sources = (item.event as unknown as { sourceEventSeqs?: number[] }).sourceEventSeqs
-      const cited = sources?.[0] === undefined ? undefined : session.eventAt(sources[0])
-      const citedText = cited?.type === 'tool/result' && cited.data.message ? textOnly(cited.data.message as Message) : undefined
-      const ours = sources?.[0] !== undefined && cited?.type === 'tool/result' && citedText !== undefined && !touchedByTameru(citedText)
-      if (ours && text.startsWith(KEPT_PREFIX)) return
-      let sourceText = text
-      if (ours && text.startsWith(RESTORED_PREFIX)) {
-        const replies = entries.filter(later => later.message.role === 'assistant' && later.seq > item.seq).length
-        if (replies < RESTORE_REPLIES) return
-        sourceText = citedText!
-        item.origin = sources![0]!
-      }
       const request = {
         text: sourceText,
         query: buildQuery(lookup, item.index, callId(item)),

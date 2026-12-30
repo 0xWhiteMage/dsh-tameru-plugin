@@ -1,4 +1,4 @@
-import { KEPT_PREFIX, RESTORED_PREFIX, SHORTENED_PREFIX, STOCK_PRUNE_MARKER, contentBlocks, textOnly, touchedByTameru } from './messages.ts'
+import { KEPT_PREFIX, RESTORED_PREFIX, SHORTENED_PREFIX, STOCK_PRUNE_MARKER, contentBlocks, textOnly } from './messages.ts'
 import { appendPricedReplacement, type MeterLike, type SessionLike } from './shorten.ts'
 import { codePointLength } from './stub.ts'
 import { safeLine } from './trail.ts'
@@ -74,13 +74,22 @@ export function rootOf(session: SessionLike, seq: number): number {
 }
 
 /** A node the Harness's own pruner cut: it cites exactly one result, which has no cut of its own, and its text carries the marker. */
-function isStockCut(session: SessionLike, seq: number): boolean {
+export function isStockCut(session: SessionLike, seq: number): boolean {
   const sources = sourcesOf(session, seq)
   const text = (() => { const message = session.eventAt(seq)?.data.message; return message ? textOnly(message) : undefined })()
   if (text === undefined || !text.includes(STOCK_PRUNE_MARKER) || sources?.length !== 1) return false
   const cited = session.eventAt(sources[0]!)?.data.message
   const citedText = cited ? textOnly(cited) : undefined
   return citedText !== undefined && !citedText.includes(STOCK_PRUNE_MARKER)
+}
+
+/** True when `seq` is a replacement node written by Tameru (cites a `tool/result` source and is not a stock cut). */
+export function isTameruReplacement(session: SessionLike, seq: number): boolean {
+  const sources = sourcesOf(session, seq)
+  if (sources?.[0] === undefined) return false
+  const cited = session.eventAt(sources[0])
+  if (cited?.type !== 'tool/result' || !cited.data.message || textOnly(cited.data.message) === undefined) return false
+  return !isStockCut(session, seq)
 }
 
 /** The Tameru-written node behind a node the Harness may have cut since: the one that cites both the original and its predecessor. */
@@ -138,12 +147,15 @@ export function listItems(session: SessionLike): Item[] {
     const text = message ? textOnly(message) : undefined
     const state = text === undefined ? undefined : stateOf(text)
     if (!message || text === undefined || !state) continue
-    const ref = rootOf(session, seq)
-    if (ref === seq) continue
+    const tameruSeq = tameruNodeOf(session, seq)
+    const ref = rootOf(session, tameruSeq)
+    if (ref === tameruSeq) continue
+    const tameruMessage = session.eventAt(tameruSeq)?.data.message
+    const tameruText = tameruMessage ? textOnly(tameruMessage) : undefined
+    if (tameruText === undefined || stateOf(tameruText) === undefined) continue
     const original = session.eventAt(ref)
     const originalText = original?.type === 'tool/result' && original.data.message ? textOnly(original.data.message) : undefined
-    // an original never starts with our headers; text that does is not one of ours
-    if (originalText === undefined || touchedByTameru(originalText)) continue
+    if (originalText === undefined) continue
     latest.set(ref, {
       ref,
       currentSeq: seq,

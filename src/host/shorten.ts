@@ -7,8 +7,6 @@ import {
   READ_TOOL,
   RESTORED_PREFIX,
   SHORTENED_PREFIX,
-  alreadyShortened,
-  touchedByTameru,
   buildQuery,
   queryPartsFor,
   hasSpillNotice,
@@ -16,7 +14,7 @@ import {
   type Message,
   type SessionEvent,
 } from './messages.ts'
-import { RESTORE_REPLIES } from './originals.ts'
+import { RESTORE_REPLIES, isStockCut, isTameruReplacement } from './originals.ts'
 import { codePointLength } from './stub.ts'
 import { INCUMBENT } from '../shared/settings-table.ts'
 
@@ -168,11 +166,11 @@ export function findCandidates(session: SessionLike, entries: Entry[], options: 
     if (text === undefined) continue
     let origin = entry.seq
     // A header counts only on a replacement the Harness recorded as made from a tool result; a tool's own output that merely begins
-    // with our words is ordinary text.
+    // with our words or contains a stock-prune marker is ordinary text.
     const sources = (entry.event as unknown as { sourceEventSeqs?: number[] }).sourceEventSeqs
-    const citedText = sources?.[0] === undefined ? undefined : session.eventAt(sources[0])?.data.message
-    const ours = sources?.[0] !== undefined && session.eventAt(sources[0])?.type === 'tool/result' && citedText !== undefined && !touchedByTameru(textOnly(citedText) ?? '')
-    if (ours && text.startsWith(KEPT_PREFIX)) continue
+    const ours = isTameruReplacement(session, entry.seq)
+    if (ours && (text.startsWith(KEPT_PREFIX) || text.startsWith(SHORTENED_PREFIX))) continue
+    if (isStockCut(session, entry.seq)) continue
     if (ours && text.startsWith(RESTORED_PREFIX)) {
       // a restored result stays in full for a few replies, then is an ordinary candidate again, from its original text
       // replies counted after the restore itself (event order), not after the result's place in the history
@@ -184,7 +182,7 @@ export function findCandidates(session: SessionLike, entries: Entry[], options: 
       origin = sources![0]!
     }
     if (codePointLength(text) < options.minResultChars) continue // past TOO_LARGE_CHARS it is a candidate too — for the header, not the engine
-    if (alreadyShortened(text) || hasSpillNotice(text)) continue
+    if (hasSpillNotice(text)) continue
     const callId = message.toolCallId ?? message.source?.callId
     if (typeof callId !== 'string' || callId === '') continue
     found.push({ ...entry, index, origin, text, callId, toolName: message.source?.name ?? '' })
