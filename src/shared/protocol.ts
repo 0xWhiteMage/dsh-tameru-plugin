@@ -32,7 +32,7 @@ export interface QueryParts {
 }
 
 /** The closed reason codes of the engine's `decide()`. */
-export type DecisionReason = 'ok' | 'fail_open' | 'risk' | 'lost_fingerprint' | 'low_confidence' | 'no_gain' | 'sanitized' | 'not_enough_tokens' | 'negative_ev' | 'malformed'
+export type DecisionReason = 'ok' | 'screened' | 'fail_open' | 'risk' | 'lost_fingerprint' | 'low_confidence' | 'no_gain' | 'sanitized' | 'not_enough_tokens' | 'negative_ev' | 'malformed'
 
 export interface Decision {
   accept: boolean
@@ -161,6 +161,7 @@ function queryPartsToWire(parts: QueryParts): Record<string, unknown> {
 }
 
 const REASONS: readonly string[] = ['ok', 'screened', 'fail_open', 'risk', 'lost_fingerprint', 'low_confidence', 'no_gain', 'sanitized', 'not_enough_tokens', 'negative_ev', 'malformed']
+const ACCEPT_REASONS: ReadonlySet<DecisionReason> = new Set(['ok', 'screened'])
 
 function fromWireDecision(value: unknown): Decision | undefined {
   if (typeof value !== 'object' || value === null) return undefined
@@ -171,14 +172,16 @@ function fromWireDecision(value: unknown): Decision | undefined {
 
 /**
  * A decision the host can act on. The host acts on `decision.accept` alone (it reads no confidence itself, by design). A decision that claims
- * `accept` while its reason is a confidence failure is a contradiction: the host must not follow it, and it must not fall through to the
- * legacy rule either (that fallback exists for a worker with NO verdict, and a contradictory verdict is not a missing one). It becomes an
- * explicit decline with the reason the worker gave, so the caller declines for the right reason.
+ * `accept` while its reason is a failure reason (anything other than `ok` or `screened`) is a contradiction: the host must not follow it,
+ * and it must not fall through to the legacy rule either (that fallback exists for a worker with NO verdict, and a contradictory verdict is
+ * not a missing one). It becomes an explicit decline with the reason the worker gave, so the caller declines for the right reason.
  */
-function usableDecision(value: unknown): Decision | undefined {
+function usableDecision(value: unknown, failOpen: boolean, sanitized: boolean, screened: boolean): Decision | undefined {
   const decision = fromWireDecision(value)
   if (decision === undefined) return undefined
-  if (decision.accept && decision.reason === 'low_confidence') return { ...decision, accept: false }
+  if (decision.accept && !ACCEPT_REASONS.has(decision.reason)) return { ...decision, accept: false }
+  if (decision.accept && failOpen && !screened) return { ...decision, accept: false, reason: 'fail_open' }
+  if (decision.accept && sanitized && !screened) return { ...decision, accept: false, reason: 'sanitized' }
   return decision
 }
 
@@ -215,6 +218,9 @@ const wellFormed = (value: string): string => (value.isWellFormed?.() === false 
 export function fromWireResult(result: Record<string, unknown>): CompressResult | undefined {
   if (typeof result.text !== 'string' || typeof result.fail_open !== 'boolean') return undefined
   const number = (value: unknown): number => bounded(value, 0, Number.MAX_SAFE_INTEGER, 0)
+  const sanitized = result.sanitized === true
+  const screened = result.screened === true
+  const decision = usableDecision(result.decision, result.fail_open, sanitized, screened)
   return {
     text: wellFormed(result.text),
     failOpen: result.fail_open,
@@ -225,15 +231,15 @@ export function fromWireResult(result: Record<string, unknown>): CompressResult 
     confidence: confidenceOf(result.confidence),
     contentType: typeof result.content_type === 'string' ? result.content_type : 'text',
     reasons: Array.isArray(result.reasons) ? result.reasons.filter((r): r is string => typeof r === 'string') : [],
-    sanitized: result.sanitized === true,
-    ...(usableDecision(result.decision) ? { decision: usableDecision(result.decision)! } : {}),
+    sanitized,
+    ...(decision ? { decision } : {}),
     ...(typeof result.confidence_basis === 'string' ? { confidenceBasis: result.confidence_basis } : {}),
     ...(typeof result.stable_key === 'string' && result.stable_key !== '' ? { stableKey: result.stable_key } : {}),
     dropped: fromWireDropped(result.dropped),
     ...(typeof result.fact_lines_dropped === 'number' ? { factLinesDropped: Math.floor(bounded(result.fact_lines_dropped, 0, Number.MAX_SAFE_INTEGER, 0)) } : {}),
     ...(typeof result.result_schema === 'number' ? { resultSchema: result.result_schema } : {}),
     ...(typeof result.preset === 'string' ? { preset: result.preset } : {}),
-    ...(result.screened === true ? { screened: true } : {}),
+    ...(screened ? { screened: true } : {}),
   }
 }
 

@@ -49,11 +49,22 @@ test('every numeric field of a wire result is bounded, whatever the worker sends
 // The host acts on `decision.accept` alone and reads no confidence itself (an architecture test enforces that). A decision that claims
 // `accept` while its reason is a confidence failure is a contradiction: it must become an explicit DECLINE, not be dropped. Dropping it would
 // send the reply through the legacy rule (the fallback for a worker with NO verdict), and a high enough score there would write the extract.
-test('a decision that accepts while reporting a confidence failure becomes an explicit decline', () => {
-  const contradiction = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: false, decision: { accept: true, reason: 'low_confidence', basis: '' } })!
-  assert.deepEqual(contradiction.decision, { accept: false, reason: 'low_confidence', basis: '' }, 'an explicit decline, not a missing verdict')
-  const normal = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: false, decision: { accept: true, reason: 'ok', basis: '' } })!
-  assert.deepEqual(normal.decision, { accept: true, reason: 'ok', basis: '' }, 'a consistent decision is kept')
+test('a decision that accepts while reporting any failure reason becomes an explicit decline', () => {
+  for (const reason of ['fail_open', 'risk', 'lost_fingerprint', 'low_confidence', 'no_gain', 'sanitized', 'not_enough_tokens', 'negative_ev', 'malformed']) {
+    const contradiction = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: false, decision: { accept: true, reason, basis: '' } })!
+    assert.deepEqual(contradiction.decision, { accept: false, reason, basis: '' }, `contradictory accept with ${reason} becomes an explicit decline`)
+  }
+  for (const reason of ['ok', 'screened']) {
+    const accepted = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: false, decision: { accept: true, reason, basis: '' } })!
+    assert.deepEqual(accepted.decision, { accept: true, reason, basis: '' }, `consistent accept with ${reason} is kept`)
+  }
+  // A wire reply claiming accept: true while fail_open or sanitized is true (and not screened) is also a contradiction.
+  const failOpenAccept = fromWireResult({ text: 'x', confidence: 0.9, fail_open: true, sanitized: false, decision: { accept: true, reason: 'ok', basis: '' } })!
+  assert.deepEqual(failOpenAccept.decision, { accept: false, reason: 'fail_open', basis: '' })
+  const sanitizedAccept = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: true, decision: { accept: true, reason: 'ok', basis: '' } })!
+  assert.deepEqual(sanitizedAccept.decision, { accept: false, reason: 'sanitized', basis: '' })
+  const screenedSanitized = fromWireResult({ text: 'x', confidence: 0.9, fail_open: false, sanitized: true, screened: true, decision: { accept: true, reason: 'screened', basis: '' } })!
+  assert.deepEqual(screenedSanitized.decision, { accept: true, reason: 'screened', basis: '' })
   const declining = fromWireResult({ text: 'x', confidence: 0.1, fail_open: false, sanitized: false, decision: { accept: false, reason: 'low_confidence', basis: '' } })!
   assert.equal(declining.decision?.accept, false, 'a consistent decline is kept')
   // A reply with NO decision still has none, so the legacy fallback still runs for an older worker.

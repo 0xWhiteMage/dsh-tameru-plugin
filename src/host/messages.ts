@@ -42,7 +42,7 @@ export const TRAIL_NOTE_PREFIX = '[Tameru Artifact Trail'
 /** The marker the Harness's own pruner leaves in the middle of a result it trimmed. */
 export const STOCK_PRUNE_MARKER = '[... tool result middle pruned ...]'
 
-const SPILL_NOTICE = ' Full formatted result stored at: '
+const SPILL_NOTICE_RE = /\(Omitted \d+ bytes\. Full formatted result stored at: [^\r\n()]+\)$/
 
 // Characters that reorder text or draw nothing while the model still reads every one: every default-ignorable code point (bidi controls,
 // zero-width spaces, soft hyphen, fillers, tag characters, variation selectors, ...). Three kinds are let through where real text needs
@@ -112,7 +112,7 @@ export function textOnly(message: Message): string | undefined {
 
 /** A result the Harness already cut down to a preview with a stored-file notice. It carries its own way back, so it is left alone. */
 export function hasSpillNotice(text: string): boolean {
-  return text.endsWith(')') && text.includes(SPILL_NOTICE)
+  return SPILL_NOTICE_RE.test(text)
 }
 
 export function alreadyShortened(text: string): boolean {
