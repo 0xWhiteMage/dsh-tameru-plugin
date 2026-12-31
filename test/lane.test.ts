@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { findPython } from '../src/host/python.ts'
+import { dshHome, findPython } from '../src/host/python.ts'
 import { statusText } from '../src/host/status.ts'
 import { apply, inject, name, packageDir } from '../src/host/index.ts'
 
@@ -78,18 +78,24 @@ test('python is found from the setting, then the Harness runtime, and never as a
   // must be a real filesystem path.
   assert.equal(findPython({ configured: 'python', env, platform: 'win32', exists: exists(['python']) }), undefined, 'a bare name is not accepted on Windows')
   assert.equal(findPython({ configured: 'python.exe', env, platform: 'win32', exists: () => true }), undefined, 'nor is a bare .exe name')
+  for (const rel of ['./python', '../python', 'venv/bin/python', '.\\python.exe', 'sub\\python.exe', 'C:sub\\python.exe']) {
+    assert.equal(findPython({ configured: rel, env, platform: 'win32', exists: () => true }), undefined, `relative path ${rel} rejected on win32`)
+    assert.equal(findPython({ configured: rel, env, platform: 'linux', exists: () => true }), undefined, `relative path ${rel} rejected on linux`)
+  }
   assert.deepEqual(findPython({ env, platform: 'win32', exists: exists([bundled]) }), { path: bundled, source: 'harness-runtime' })
   assert.equal(findPython({ env, platform: 'win32', exists: exists([]) }), undefined)
   assert.deepEqual(findPython({ env, platform: 'linux', exists: exists([]) }), { path: 'python3', source: 'system' })
 })
 
-test('the bundled interpreter path is absolute even when DSH_HOME is relative', () => {
-  const exists = (set: string[]) => (path: string) => set.includes(path)
-  // A relative DSH_HOME made the interpreter choice depend on the process cwd; the path is resolved now.
-  const choice = findPython({ env: { DSH_HOME: 'evilhome' }, platform: 'linux', exists: () => true })
-  assert.ok(choice, 'the bundled interpreter is still found')
+test('a relative DSH_HOME is ignored in favour of ~/.dsh so it never resolves into cwd', () => {
+  assert.equal(dshHome({ env: { DSH_HOME: 'evilhome' }, platform: 'linux', home: () => '/home/u' }), join('/home/u', '.dsh'))
+  assert.equal(dshHome({ env: { DSH_HOME: './evilhome' }, platform: 'linux', home: () => '/home/u' }), join('/home/u', '.dsh'))
+  assert.equal(dshHome({ env: { DSH_HOME: 'evilhome' }, platform: 'win32', home: () => 'C:\\Users\\u' }), join('C:\\Users\\u', '.dsh'))
+  const choice = findPython({ env: { DSH_HOME: 'evilhome' }, platform: 'linux', home: () => '/home/u', exists: () => true })
+  assert.ok(choice, 'the bundled interpreter is still found under ~/.dsh')
   assert.ok(isAbsolute(choice!.path), `the path is absolute: ${choice!.path}`)
-  assert.ok(choice!.path.includes('evilhome'), 'it still honours the configured home')
+  assert.ok(!choice!.path.includes('evilhome'), 'the relative DSH_HOME is not used')
+  assert.ok(choice!.path.includes('.dsh'), 'falls back to ~/.dsh')
 })
 
 test('DSH_HOME is honoured and ~/.dsh is the default', () => {

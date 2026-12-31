@@ -77,6 +77,18 @@ test('an invalid or unwritable settings patch leaves the settings and saved over
   assert.deepEqual(env.settings, { activation: 0.8 })
 })
 
+test('handleApi does not leak raw exception messages or filesystem paths', async () => {
+  const { env, request } = panel()
+  env.sessionFor = () => { throw new Error("EACCES: permission denied, open '/home/alice/.dsh/tameru/pins.json'") }
+  const thrown = await request('state')
+  assert.deepEqual(thrown, { ok: false, error: 'something went wrong' })
+
+  const { env: env2, request: request2 } = panel()
+  env2.pins.add = () => ({ ok: false, reason: "Could not save the pins: EACCES: permission denied, open '/home/alice/.dsh/tameru/pins.json'" })
+  const pinFailed = await request2('pin', { text: 'keep this' })
+  assert.deepEqual(pinFailed, { ok: false, error: 'Could not save the pins.' })
+})
+
 test('settings save only overrides and a null patch value returns to the profile in place', async () => {
   const { env, request } = panel()
   const { saved, settings } = env

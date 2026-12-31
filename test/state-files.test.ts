@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { filePins } from '../src/host/pins.ts'
 import { loadSaved, readSaved, writeSaved } from '../src/host/saved-settings.ts'
-import { isKeptPrincipal, securePrivateDir } from '../src/host/state-file.ts'
+import { isKeptPrincipal, securePrivateDir, verifyWindowsAclEntries } from '../src/host/state-file.ts'
 
 const posix = process.platform !== 'win32'
 // The absolute path the plugin itself uses, so a planted icacls on the child PATH cannot be what the test exercises.
@@ -19,7 +19,19 @@ test('a same-named account in another Windows domain is not this user', () => {
   assert.equal(isKeptPrincipal('S-1-5-21-1000', identity, new Set()), true)
   assert.equal(isKeptPrincipal('OTHER\\alice', identity, new Set()), false)
   assert.equal(isKeptPrincipal('alice', identity, new Set()), false)
+  assert.equal(isKeptPrincipal('S-1-1-0', identity, new Set()), false)
   assert.equal(isKeptPrincipal('alice', { name: 'alice' }, new Set()), true)
+})
+
+test('Windows ACL verification fails closed when entries are unreadable, empty, or contain foreign principals', () => {
+  const identity = { sid: 'S-1-5-21-1000', name: 'CORP\\alice' }
+  assert.equal(verifyWindowsAclEntries(undefined, identity), false, 'unreadable ACL must fail closed')
+  assert.equal(verifyWindowsAclEntries([], identity), false, 'empty ACL must fail closed')
+  assert.equal(verifyWindowsAclEntries(['CORP\\alice', 'NT AUTHORITY\\SYSTEM', 'BUILTIN\\Administrators'], identity), true)
+  assert.equal(verifyWindowsAclEntries(['S-1-5-21-1000', 'S-1-5-18', 'S-1-5-32-544'], identity), true)
+  assert.equal(verifyWindowsAclEntries(['CORP\\alice', 'BUILTIN\\Users'], identity), false)
+  assert.equal(verifyWindowsAclEntries(['CORP\\alice', 'S-1-1-0'], identity), false)
+  assert.equal(verifyWindowsAclEntries(['CORP\\alice', 'OTHER\\alice'], identity), false)
 })
 
 test('pins and settings are written readable by their owner only, in a folder only the owner can open', { skip: !posix && 'POSIX modes only' }, () => {

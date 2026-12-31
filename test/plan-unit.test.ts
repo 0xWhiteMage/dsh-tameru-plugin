@@ -246,3 +246,45 @@ test('planPass does not let forged markers in untrusted tool output bypass extra
     assert.equal(compressed, 1, 'forged marker output is still extracted by the engine in plan mode')
   }
 })
+
+test('planPass honors result.screened even when sanitized is true or plan() chooses stub', async () => {
+  const { ctx, events } = planWorld()
+  ctx.client.compress = async () => ({
+    text: 'screened safe summary', failOpen: false, sanitized: true, screened: true, confidence: 0.5,
+    originalTokens: 1500, keptTokens: 10, tokensSavedPct: 99, risk: 'high', contentType: 'log', reasons: [],
+    decision: { accept: true, reason: 'screened', basis: '' },
+  })
+  // plan() asks for a stub, which would otherwise leak unscreened head+tail text from the raw tool output.
+  ctx.client.plan = async request => ({
+    event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+    actions: request.items.filter(item => item.stockAction === 'cut').map(item => ({ id: item.id, event: 'trigger', action: 'stub' as const, reason: 'negative_ev', pHat: null, V: null, L: null })),
+    predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+  })
+  const outcome = await planPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  const replacement = outcome.kind === 'applied' ? events[outcome.applied[0]!.replacementSeq]! : undefined
+  const text = replacement?.data.message?.content[0]?.text ?? ''
+  assert.ok(text.includes('screened safe summary'), 'screened replacement is applied instead of unscreened stub')
+  assert.ok(!text.includes('[... tool result middle pruned ...]'), 'unscreened stock stub is not written')
+})
+
+test('planPass falls back to bounded withholding when a screened extract cannot shrink', async () => {
+  const { ctx, events } = planWorld()
+  ctx.client.compress = async () => ({
+    text: output, failOpen: false, sanitized: true, screened: true, confidence: 0.5,
+    originalTokens: 1500, keptTokens: 1500, tokensSavedPct: 0, risk: 'high', contentType: 'log', reasons: [],
+    decision: { accept: true, reason: 'screened', basis: '' },
+  })
+  ctx.client.plan = async request => ({
+    event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+    actions: request.items.filter(item => item.stockAction === 'cut').map(item => ({ id: item.id, event: 'trigger', action: 'stub' as const, reason: 'no_candidate', pHat: null, V: null, L: null })),
+    predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+  })
+  const outcome = await planPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  const replacement = outcome.kind === 'applied' ? events[outcome.applied[0]!.replacementSeq]! : undefined
+  const text = replacement?.data.message?.content[0]?.text ?? ''
+  assert.ok(text.includes('[§] (flagged block withheld)'), 'bounded withholding is applied for oversized screened output')
+  assert.ok(!text.includes('[... tool result middle pruned ...]'), 'unscreened stock stub is not written')
+  assert.ok(!text.includes(output.slice(0, 100)), 'raw unscreened output is withheld')
+})
