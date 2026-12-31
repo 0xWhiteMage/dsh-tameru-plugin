@@ -460,6 +460,51 @@ test('undo restores a removed pin at its old position and keeps displaced overfl
   }
 })
 
+test('undo clamps a valid restore position when other pins were removed in the meantime', () => {
+  const mem = memoryPins()
+  for (const text of ['P1', 'P2', 'P3', 'P4', 'P5']) assert.ok(mem.add('chat', text).ok)
+  assert.ok(mem.remove('chat', 5).ok)
+  assert.ok(mem.remove('chat', 1).ok)
+  assert.deepEqual(mem.restore('chat', 'P5', 5), { ok: true, pins: ['P2', 'P3', 'P4', 'P5'] })
+  assert.deepEqual(mem.list('chat'), ['P2', 'P3', 'P4', 'P5'])
+
+  // Clamps down to position 1 when all visible pins were removed
+  const empty = memoryPins()
+  assert.deepEqual(empty.restore('chat', 'P5', 5), { ok: true, pins: ['P5'] })
+
+  // Invalid positions outside 1..MAX_PINS and refused text still fail
+  for (const bad of [0, -1, 1.5, NaN, MAX_PINS + 1]) {
+    const res = mem.restore('chat', 'P6', bad)
+    assert.equal(res.ok, false, `position ${bad} should fail`)
+    if (!res.ok) assert.equal(res.reason, `Choose a position from 1 to ${MAX_PINS}.`)
+  }
+  assert.equal(mem.restore('chat', 'sk-abcdefghijklmnop1234', 5).ok, false, 'credential screen still applies on clamped restore')
+
+  const folder = dir()
+  try {
+    const file = join(folder, 'tameru', 'pins.json')
+    mkdirSync(join(folder, 'tameru'), { recursive: true })
+    const hidden = 'Use commit e5f73f3d1cbd97f0853d80040b8bf067be097c05 as the baseline'
+    writeFileSync(file, JSON.stringify({ version: 1, chats: { chat: { pins: ['P1', 'P2', hidden, 'P3', 'P4', 'P5'], updated: 1 } } }))
+    const store = filePins(join(folder, 'tameru'))
+    assert.ok(store.remove('chat', 5).ok)
+    assert.ok(store.remove('chat', 1).ok)
+    const restored = store.restore('chat', 'P5', 5)
+    assert.deepEqual(restored, { ok: true, pins: ['P2', 'P3', 'P4', 'P5'] })
+    assert.deepEqual(store.list('chat'), ['P2', 'P3', 'P4', 'P5'])
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.chat.pins, ['P2', hidden, 'P3', 'P4', 'P5'], 'hidden row stays intact when restore clamps')
+
+    // All visible pins removed, only hidden legacy row left
+    writeFileSync(file, JSON.stringify({ version: 1, chats: { onlyHidden: { pins: [hidden], updated: 1 } } }))
+    const restoredEmpty = store.restore('onlyHidden', 'P5', 5)
+    assert.deepEqual(restoredEmpty, { ok: true, pins: ['P5'] })
+    assert.deepEqual(store.list('onlyHidden'), ['P5'])
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).chats.onlyHidden.pins, ['P5', hidden])
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
 test('a folder that cannot be written gives an error message, not an exception', () => {
   const folder = dir()
   try {

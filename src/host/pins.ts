@@ -643,10 +643,10 @@ function restoreTo(pins: string[], raw: string, position: number): PinResult {
   const text = clean(raw)
   const refused = hasHidden(raw) ? HIDDEN_REFUSAL : refusal(text)
   if (refused) return { ok: false, reason: refused }
-  if (!Number.isInteger(position) || position < 1 || position > Math.min(pins.length + 1, MAX_PINS)) {
-    return { ok: false, reason: `Choose a position from 1 to ${Math.min(pins.length + 1, MAX_PINS)}.` }
+  if (!Number.isInteger(position) || position < 1 || position > MAX_PINS) {
+    return { ok: false, reason: `Choose a position from 1 to ${MAX_PINS}.` }
   }
-  const at = position - 1
+  const at = Math.min(position, pins.length + 1, MAX_PINS) - 1
   return { ok: true, pins: [...pins.slice(0, at), text, ...pins.slice(at)] }
 }
 
@@ -768,8 +768,9 @@ export function filePins(directory: string, now: () => number = Date.now): PinSt
     remove: (chat, position) => change(chat, pins => removeFrom(pins, position), ({ pairedAt, inPlace }) => inPlace(pairedAt[position - 1])),
     restore: (chat, text, position) => change(chat, pins => restoreTo(pins, text, position), ({ visible, result, pairedAt, inPlace }) => {
       const base = inPlace()
-      const restored = result.pins[position - 1]!
-      const at = position <= visible.length ? pairedAt[position - 1] : visible.length === 0 ? 0 : pairedAt[visible.length - 1]! + 1
+      const clamped = Math.min(position, visible.length + 1, MAX_PINS)
+      const restored = result.pins[clamped - 1]!
+      const at = clamped <= visible.length ? pairedAt[clamped - 1] : visible.length === 0 ? 0 : pairedAt[visible.length - 1]! + 1
       const insertAt = at === undefined ? base.length : at
       return [...base.slice(0, insertAt), restored, ...base.slice(insertAt)]
     }),
