@@ -164,7 +164,13 @@ export function apply(ctx: HostContext, config: TameruConfig = {}): void {
     settings,
     profile,
     saved,
-    saveSettings: next => (loaded ? writeSaved(stateDir, next) : 'the saved settings could not be read when the plugin started; restart DSH to change them'),
+    saveSettings: next => {
+      if (!loaded) return 'the saved settings could not be read when the plugin started; restart DSH to change them'
+      const failure = writeSaved(stateDir, next)
+      if (!failure) return undefined
+      log?.warn(`dsh-tameru: could not save settings: ${failure}`)
+      return 'could not write the settings file'
+    },
     engine: () => client?.status(),
     pythonPath: () => python?.path,
     pressure: session => pressureOf({ ...baseDeps, client: undefined as never }, { session } as unknown as StepAgent),
@@ -180,9 +186,13 @@ export function apply(ctx: HostContext, config: TameruConfig = {}): void {
           if (refused) return new Response(JSON.stringify({ ok: false, error: refused.error }), { status: refused.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
           let body: { endpoint?: unknown; payload?: unknown } = {}
           try {
-            body = await request.json()
+            const parsed: unknown = await request.json()
+            if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+              return new Response(JSON.stringify({ ok: false, error: 'bad request' }), { status: 400, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+            }
+            body = parsed as { endpoint?: unknown; payload?: unknown }
           } catch {
-            return new Response(JSON.stringify({ ok: false, error: 'bad request' }), { status: 400, headers: { 'content-type': 'application/json' } })
+            return new Response(JSON.stringify({ ok: false, error: 'bad request' }), { status: 400, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
           }
           const result = await handleApi(typeof body.endpoint === 'string' ? body.endpoint : '', body.payload, api)
           return new Response(JSON.stringify(result), { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
