@@ -28,6 +28,14 @@ test('the manifest declares what the Harness reads, and nothing it does not need
   assert.ok(!pkg.files.includes('docs/images/'), 'retired sample-data illustrations are not packed')
 })
 
+test('every admitted Harness version is named in the user-facing compatibility docs', () => {
+  const admitted = pkg.engines.dsh.split('||').map((part: string) => part.trim()).filter(Boolean)
+  for (const file of ['README.md', 'README.zh.md', 'CHANGELOG.md', 'docs/COMPATIBILITY.md']) {
+    const text = readFileSync(join(root, file), 'utf8')
+    for (const version of admitted) assert.ok(text.includes(version), `${file} names admitted Harness version ${version}`)
+  }
+})
+
 test('the pinned Harness tarball is pinned by sha256, not just by name', () => {
   // The release asset can be re-uploaded in place; DSH_PIN.sha256 names the exact bytes CI accepts.
   const pin = readFileSync(join(root, 'DSH_PIN'), 'utf8').trim()

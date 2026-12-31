@@ -3,7 +3,7 @@
 <p align="center">
   <img src="docs/assets/hero.png" alt="Tameru (ためる): big tool outputs, kept small." width="100%"><br><br>
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v0.1.0-blue.svg" alt="Version 0.1.0"></a>
-  <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/Harness-0.2%2F0.3-8A2BE2.svg" alt="Tested on DeepSeek Harness 0.2.2-rc.5 and 0.2.3-alpha.2"></a>
+  <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/Harness-0.2%2F0.3-8A2BE2.svg" alt="Tested on DeepSeek Harness 0.2.2-rc.5, 0.2.3-alpha.2 and 0.2.3-alpha.3"></a>
   <a href="https://github.com/0xWhiteMage/tameru-compaction-system"><img src="https://img.shields.io/badge/engine-tameru_1.10.0-orange.svg" alt="Tameru engine 1.10.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache 2.0 licence"></a>
   <a href="https://x.com/0xWhiteMage"><img src="https://img.shields.io/badge/X-@0xWhiteMage-000000?logo=x&logoColor=white" alt="Follow 0xWhiteMage on X"></a>
@@ -16,7 +16,7 @@
 
 ## 安装
 
-需要 DeepSeek Harness **0.2.2-rc.5** 或 **0.2.3-alpha.2**（只接受这两个已测试版本）以及 Python 3.10+（通常使用 Harness 自带版本）：
+需要 DeepSeek Harness **0.2.2-rc.5**、**0.2.3-alpha.2** 或 **0.2.3-alpha.3**（只接受这三个已测试版本）以及 Python 3.10+（通常使用 Harness 自带版本）：
 
 ```bash
 npm install -g "github:0xWhiteMage/dsh-tameru-plugin#v0.1.0"     # 然后在 Harness 插件设置中启用
