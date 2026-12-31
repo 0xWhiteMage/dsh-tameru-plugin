@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { filePins } from '../src/host/pins.ts'
 import { loadSaved, readSaved, writeSaved } from '../src/host/saved-settings.ts'
-import { isKeptPrincipal, securePrivateDir, verifyWindowsAclEntries } from '../src/host/state-file.ts'
+import { MAX_PRIVATE_FILE_BYTES, isKeptPrincipal, readPrivate, resolveWindowsAclTool, securePrivateDir, verifyWindowsAclEntries } from '../src/host/state-file.ts'
 
 const posix = process.platform !== 'win32'
 // The absolute path the plugin itself uses, so a planted icacls on the child PATH cannot be what the test exercises.
@@ -239,6 +239,42 @@ test('a state file with a second name is neither read nor saved over', { skip: !
     assert.deepEqual(filePins(folder).list('chat'), [])
     assert.equal(filePins(folder).add('chat', 'x').ok, false)
     assert.equal(mode(other), 0o644, 'the other name keeps its mode')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('resolveWindowsAclTool accepts only local drive-rooted SystemRoot paths without traversal', () => {
+  const alwaysExists = () => true
+  assert.equal(resolveWindowsAclTool('C:\\Windows', alwaysExists), 'C:\\Windows\\System32\\icacls.exe')
+  assert.equal(resolveWindowsAclTool('D:\\WinNT\\', alwaysExists), 'D:\\WinNT\\System32\\icacls.exe')
+  assert.equal(resolveWindowsAclTool('C:\\Windows', () => false), undefined)
+  for (const bad of [
+    undefined,
+    '',
+    '   ',
+    '.',
+    'Windows',
+    'C:Windows',
+    '\\\\attacker\\share',
+    '\\\\?\\C:\\Windows',
+    '/etc',
+    'C:\\Windows\\..\\Temp',
+    'C:\\Windows\0extra',
+  ]) {
+    assert.equal(resolveWindowsAclTool(bad, alwaysExists), undefined, `SystemRoot ${JSON.stringify(bad)} must be rejected`)
+  }
+})
+
+test('readPrivate refuses a state file larger than MAX_PRIVATE_FILE_BYTES', { skip: !posix && 'POSIX only' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'tameru-size-'))
+  try {
+    const folder = join(root, 'tameru')
+    mkdirSync(folder, { mode: 0o700 })
+    const file = join(folder, 'settings.json')
+    writeFileSync(file, Buffer.alloc(MAX_PRIVATE_FILE_BYTES + 1, 0x20), { mode: 0o600 })
+    assert.throws(() => readPrivate(file), /larger than the private state file limit/)
+    assert.equal(loadSaved(folder), undefined)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

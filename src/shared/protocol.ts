@@ -177,8 +177,9 @@ function fromWireDecision(value: unknown): Decision | undefined {
  * not a missing one). It becomes an explicit decline with the reason the worker gave, so the caller declines for the right reason.
  */
 function usableDecision(value: unknown, failOpen: boolean, sanitized: boolean, screened: boolean): Decision | undefined {
+  if (value === undefined) return undefined
   const decision = fromWireDecision(value)
-  if (decision === undefined) return undefined
+  if (decision === undefined) return { accept: false, reason: 'malformed', basis: '' }
   if (decision.accept && !ACCEPT_REASONS.has(decision.reason)) return { ...decision, accept: false }
   if (decision.accept && failOpen && !screened) return { ...decision, accept: false, reason: 'fail_open' }
   if (decision.accept && sanitized && !screened) return { ...decision, accept: false, reason: 'sanitized' }
@@ -244,12 +245,12 @@ export function fromWireResult(result: Record<string, unknown>): CompressResult 
 }
 
 export function fromWireVersion(result: Record<string, unknown>): WorkerVersion | undefined {
-  if (typeof result.engine_version !== 'string' || typeof result.protocol !== 'number') return undefined
+  if (typeof result.engine_version !== 'string' || typeof result.protocol !== 'number' || !Number.isInteger(result.protocol)) return undefined
   return {
     engineVersion: result.engine_version,
     vendoredFrom: typeof result.vendored_from === 'string' ? result.vendored_from : null,
     protocol: result.protocol,
-    ...(typeof result.result_schema === 'number' ? { resultSchema: result.result_schema } : {}),
+    ...(typeof result.result_schema === 'number' && Number.isInteger(result.result_schema) && result.result_schema >= 0 ? { resultSchema: result.result_schema } : {}),
     presets: Array.isArray(result.presets) ? result.presets.filter((p): p is string => typeof p === 'string') : [],
     python: typeof result.python === 'string' ? result.python : '',
   }
@@ -431,16 +432,21 @@ export function planToWire(id: number, request: PlanRequest): Record<string, unk
   return wire
 }
 
+const PLAN_ACTIONS: ReadonlySet<PlanAction['action']> = new Set(['keep', 'extract', 'stub', 'brief', 'header', 'superseded'])
+
 /** The worker's `plan` reply; `undefined` when it cannot be read (the caller fails open on it). */
 export function fromWirePlan(result: Record<string, unknown>): PlanReply | undefined {
   if (typeof result.acted !== 'boolean' || typeof result.gate !== 'string') return undefined
   if (!Array.isArray(result.actions)) return undefined
   const actions: PlanAction[] = []
+  const seen = new Set<string>()
   const nullableNumber = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null)
   for (const raw of result.actions) {
     if (typeof raw !== 'object' || raw === null) return undefined
     const action = raw as Record<string, unknown>
     if (typeof action.id !== 'string' || typeof action.action !== 'string' || typeof action.reason !== 'string') return undefined
+    if (!PLAN_ACTIONS.has(action.action as PlanAction['action']) || seen.has(action.id)) return undefined
+    seen.add(action.id)
     actions.push({
       id: action.id,
       event: typeof action.event === 'string' ? action.event : '',
