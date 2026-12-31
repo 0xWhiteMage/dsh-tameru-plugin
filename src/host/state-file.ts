@@ -1,6 +1,9 @@
 import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { dirname, join } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
+
+/** Upper bound on a private state file (pins or saved settings) so a corrupted or oversized file cannot exhaust host memory. */
+export const MAX_PRIVATE_FILE_BYTES = 4 * 1024 * 1024
 
 // Modes and owners are POSIX only: on Windows the folder keeps the access list it inherits from the user's profile, and only the link and
 // plain-file checks apply.
@@ -50,16 +53,28 @@ function currentUserIdentity(tool: string): WindowsUserIdentity {
   }
 }
 
+const DRIVE_ROOT_RE = /^[A-Za-z]:\\/
+
+/**
+ * Resolve `icacls.exe` from a Windows `SystemRoot` value. Only a local drive-rooted absolute path without traversal segments is accepted:
+ * a relative value would resolve against `process.cwd()` (an attacker-controlled workspace), and a UNC path (`\\host\share`) would execute
+ * a remote binary.
+ */
+export function resolveWindowsAclTool(systemRoot: string | undefined, exists: (path: string) => boolean = existsSync): string | undefined {
+  const root = systemRoot?.trim()
+  if (!root || root.includes('\0') || !DRIVE_ROOT_RE.test(root)) return undefined
+  if (root.split(/[\\/]+/).includes('..')) return undefined
+  const tool = win32.join(root, 'System32', 'icacls.exe')
+  return exists(tool) ? tool : undefined
+}
+
 /**
  * The Windows ACL helper, by absolute path. `execFileSync('icacls', …)` resolves the name on the child PATH, and on Windows the current
  * working directory is searched before PATH, so a Harness started in an attacker-controlled workspace could run a planted `icacls.exe`.
  * The system copy lives under `%SystemRoot%\System32`; if it is not there, hardening is skipped rather than guessed.
  */
 function windowsAclTool(): string | undefined {
-  const root = process.env.SystemRoot?.trim()
-  if (!root) return undefined
-  const tool = join(root, 'System32', 'icacls.exe')
-  return existsSync(tool) ? tool : undefined
+  return resolveWindowsAclTool(process.env.SystemRoot)
 }
 
 /**
@@ -224,6 +239,8 @@ export function readPrivate(path: string): string | undefined {
   try {
     const stat = fstatSync(fd)
     if (!stat.isFile() || stat.ino !== before.ino || stat.dev !== before.dev) throw refused(path, 'changed while it was being opened')
+    if (stat.nlink > 1) throw refused(path, 'has other names (hard links)')
+    if (stat.size > MAX_PRIVATE_FILE_BYTES) throw refused(path, 'is larger than the private state file limit')
     if (posix && stat.uid !== process.getuid?.()) throw refused(path, 'belongs to another user')
     // a file left readable by an older version is closed before it is read
     if (posix && (stat.mode & 0o077) !== 0) fchmodSync(fd, stat.mode & 0o700)
