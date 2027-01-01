@@ -61,22 +61,49 @@ test('packageDir finds this package from source and from a built file', () => {
 test('python is found from the setting, then the Harness runtime, and never as a bare name on Windows', () => {
   const exists = (set: string[]) => (path: string) => set.includes(path)
   // The bundled path is resolved absolute, so the fixture must use the same resolved form.
-  const bundled = resolve(join('/dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'python', 'python.exe'))
-  const env = { DSH_HOME: '/dsh' }
-  assert.deepEqual(findPython({ configured: '/x/python', env, platform: 'win32', exists: exists(['/x/python']) }), { path: '/x/python', source: 'setting' })
-  assert.equal(findPython({ configured: '/missing', env, platform: 'win32', exists: exists([bundled]) }), undefined, 'a wrong setting is not silently replaced')
-  assert.deepEqual(findPython({ configured: 'python3', env, platform: 'linux', exists: exists([]) }), { path: 'python3', source: 'setting' }, 'a bare command is resolved on PATH')
+  const bundled = resolve(join('C:\\dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'python', 'python.exe'))
+  const env = { DSH_HOME: 'C:\\dsh' }
+  assert.deepEqual(findPython({ configured: 'C:\\x\\python.exe', env, platform: 'win32', exists: exists(['C:\\x\\python.exe']) }), { path: 'C:\\x\\python.exe', source: 'setting' })
+  assert.equal(findPython({ configured: 'C:\\missing\\python.exe', env, platform: 'win32', exists: exists([bundled]) }), undefined, 'a wrong setting is not silently replaced')
+  assert.deepEqual(findPython({ configured: 'python3', env: { DSH_HOME: '/dsh' }, platform: 'linux', exists: exists([]) }), { path: 'python3', source: 'setting' }, 'a bare command is resolved on PATH')
   // A bare name on Windows is resolved by the Harness on the child PATH, so a planted python.cmd earlier on PATH wins; a Windows setting
   // must be a real filesystem path.
   assert.equal(findPython({ configured: 'python', env, platform: 'win32', exists: exists(['python']) }), undefined, 'a bare name is not accepted on Windows')
   assert.equal(findPython({ configured: 'python.exe', env, platform: 'win32', exists: () => true }), undefined, 'nor is a bare .exe name')
   for (const rel of ['./python', '../python', 'venv/bin/python', '.\\python.exe', 'sub\\python.exe', 'C:sub\\python.exe']) {
     assert.equal(findPython({ configured: rel, env, platform: 'win32', exists: () => true }), undefined, `relative path ${rel} rejected on win32`)
-    assert.equal(findPython({ configured: rel, env, platform: 'linux', exists: () => true }), undefined, `relative path ${rel} rejected on linux`)
+    assert.equal(findPython({ configured: rel, env: { DSH_HOME: '/dsh' }, platform: 'linux', exists: () => true }), undefined, `relative path ${rel} rejected on linux`)
   }
   assert.deepEqual(findPython({ env, platform: 'win32', exists: exists([bundled]) }), { path: bundled, source: 'harness-runtime' })
   assert.equal(findPython({ env, platform: 'win32', exists: exists([]) }), undefined)
-  assert.deepEqual(findPython({ env, platform: 'linux', exists: exists([]) }), { path: 'python3', source: 'system' })
+  assert.deepEqual(findPython({ env: { DSH_HOME: '/dsh' }, platform: 'linux', exists: exists([]) }), { path: 'python3', source: 'system' })
+})
+
+test('UNC paths, drive-relative roots, traversal segments, and NUL bytes are rejected in pythonPath and DSH_HOME', () => {
+  const probed: string[] = []
+  const exists = (p: string) => { probed.push(p); return true }
+  const badWinPaths = [
+    '\\\\attacker\\share\\python.exe',
+    '//attacker/share/python.exe',
+    '\\\\?\\UNC\\attacker\\share\\python.exe',
+    '\\Windows\\python.exe',
+    '/x/python',
+    'C:\\Python\\..\\evil\\python.exe',
+    'C:\\Python\\python.exe\0',
+  ]
+  for (const bad of badWinPaths) {
+    assert.equal(findPython({ configured: bad, platform: 'win32', exists }), undefined, `win32 pythonPath rejects ${JSON.stringify(bad)}`)
+    assert.equal(dshHome({ env: { DSH_HOME: bad }, platform: 'win32', home: () => 'C:\\Users\\u' }), join('C:\\Users\\u', '.dsh'), `win32 DSH_HOME rejects ${JSON.stringify(bad)}`)
+  }
+  assert.deepEqual(probed, [], 'rejected configured paths are never probed on disk or over SMB')
+
+  for (const bad of ['/usr/bin/../tmp/python', '/usr/bin/python3\0', 'python3\0', '.', '..']) {
+    assert.equal(findPython({ configured: bad, platform: 'linux', exists }), undefined, `linux pythonPath rejects ${JSON.stringify(bad)}`)
+  }
+  for (const bad of ['/home/u/../evil', '/home/u/.dsh\0']) {
+    assert.equal(dshHome({ env: { DSH_HOME: bad }, platform: 'linux', home: () => '/home/u' }), join('/home/u', '.dsh'), `linux DSH_HOME rejects ${JSON.stringify(bad)}`)
+  }
+  assert.deepEqual(probed, [], 'rejected linux paths are never probed')
 })
 
 test('a relative DSH_HOME is ignored in favour of ~/.dsh so it never resolves into cwd', () => {
