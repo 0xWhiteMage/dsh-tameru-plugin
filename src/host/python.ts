@@ -1,9 +1,13 @@
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, posix, resolve, win32 } from 'node:path'
+import { join, posix, resolve } from 'node:path'
+
+const WINDOWS_LOCAL_ROOT = /^[A-Za-z]:[\\/]/
 
 function isAbsoluteForPlatform(value: string, platform: NodeJS.Platform): boolean {
-  return platform === 'win32' ? win32.isAbsolute(value) : posix.isAbsolute(value)
+  if (value.includes('\0')) return false
+  if (value.split(/[\\/]+/).includes('..')) return false
+  return platform === 'win32' ? WINDOWS_LOCAL_ROOT.test(value) : posix.isAbsolute(value)
 }
 
 export interface PythonLookup {
@@ -55,8 +59,12 @@ export function findPython(lookup: PythonLookup = {}): PythonChoice | undefined 
   // A bare command name is resolved on PATH by the subprocess service; `existsSync` only understands filesystem paths.
   // Any path containing a separator must be absolute so a relative `pythonPath` never resolves into an untrusted workspace cwd.
   if (configured) {
+    if (configured.includes('\0')) return undefined
     const bareCommand = !configured.includes('/') && !configured.includes('\\')
-    if (bareCommand) return platform === 'win32' ? undefined : { path: configured, source: 'setting' }
+    if (bareCommand) {
+      if (platform === 'win32' || configured === '.' || configured === '..') return undefined
+      return { path: configured, source: 'setting' }
+    }
     if (!isAbsoluteForPlatform(configured, platform)) return undefined
     return exists(configured) ? { path: configured, source: 'setting' } : undefined
   }
