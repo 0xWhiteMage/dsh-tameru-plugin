@@ -130,6 +130,85 @@ test('credential headers follow shell word boundaries', () => {
 })
 
 
+const trailOf = (rows: ReadonlyArray<Record<string, unknown>>) => {
+  const trail = emptyTrail()
+  const calls = new Map<string, { name: string; failed?: boolean }>()
+  rows.forEach((args, index) => {
+    noteMessage(trail, { role: 'assistant', content: [{ type: 'tool-call', id: `c${index}`, name: 'read_file', arguments: JSON.stringify(args) }] }, calls)
+    noteMessage(trail, { role: 'tool', toolCallId: `c${index}`, source: { kind: 'tool', name: 'read_file' }, content: [{ type: 'text', text: 'ok' }] }, calls)
+  })
+  markFailures(trail)
+  return trail
+}
+const SECRET = 'synthetic0123456789synthetic'
+
+test('credentials in assignments, URLs, single-dash flags and recognised token shapes never reach the trail', () => {
+  for (const command of [
+    `$env:GITHUB_TOKEN="${SECRET}"`,
+    `$env:API_KEY = '${SECRET}'; npm publish`,
+    `cd app;DB_PASSWORD=${SECRET} npm start`,
+    `(TOKEN=${SECRET} npm start)`,
+    `mvn deploy -Dpassword=${SECRET}`,
+    `npm config set //registry.npmjs.org/:_authToken=${SECRET}`,
+    `curl "https://api.example.com/v1?a=1&access_token=${SECRET}"`,
+    `curl https://api.example.com/v1?api_key=${SECRET}`,
+    `redis-cli -u redis://:${SECRET}@cache.example`,
+    `Connect-Service -Password ${SECRET}`,
+    `vault login -token=${SECRET}`,
+    `tool --secret-access-key ${SECRET}`,
+    `git clone https://ghp_${SECRET}@github.com/example/repo`,
+    `tool login g'h'p_${SECRET}`,
+    `echo sk-${SECRET}`,
+    `curl https://hooks.slack.com/services/T000/B000/${SECRET}`,
+  ]) {
+    const note = renderTrail(trailOf([{ command }]))
+    assert.ok(!note.includes(SECRET), command)
+    assert.match(note, /- ok: \[redacted\]$/, command)
+  }
+})
+
+test('ordinary commands and paths stay readable in the trail', () => {
+  const commands = [
+    'git checkout 0123456789abcdef0123456789abcdef01234567',
+    'python run.py --max-tokens=500',
+    '$env:NODE_ENV="test"; npm test',
+    'curl "https://api.example.com/v1?page=2&limit=5"',
+    'rg -n token src/host',
+  ]
+  const paths = ['src/token.ts', 'src/auth/password-reset.ts', 'C:\\work\\secrets\\README.md', 'https://example.com/docs?page=2']
+  const note = renderTrail(trailOf([...commands.map(command => ({ command })), ...paths.map(path => ({ path }))]))
+  for (const shown of [...commands, ...paths]) assert.ok(note.includes(shown), shown)
+  assert.ok(!note.includes('[redacted]'))
+})
+
+test('a credential in a file argument is redacted, also when an earlier note carries it, and entries stay separate', () => {
+  const paths = [`https://user:${SECRET}@example.com/a`, `https://example.com/a?access_token=${SECRET}`, `https://example.com/ghp_${SECRET}/a`]
+  const note = renderTrail(trailOf([...paths.map(path => ({ path })), { path: 'src/a.ts' }]))
+  assert.ok(!note.includes(SECRET))
+  assert.ok(!note.includes('\u0000'))
+  assert.equal((note.match(/^- \[redacted\] \(read\)$/gm) ?? []).length, 3)
+  assert.match(note, /^- src\/a\.ts \(read\)$/m)
+  const again = emptyTrail()
+  parseTrail(note, again)
+  markFailures(again)
+  assert.equal(renderTrail(again), note, 'redacted entries survive the next compaction one for one')
+
+  const older = emptyTrail()
+  for (const path of paths) older.files.set(path, new Set(['read']))
+  const carried = emptyTrail()
+  parseTrail(renderTrail(older), carried)
+  assert.ok(!renderTrail(carried).includes(SECRET))
+})
+
+test('screening a long command or path takes bounded time', () => {
+  for (const unit of ['token', 'a.', 'eyJ-', '-a', 'x://', 'sk-', ' -', 'a:', '"\\']) {
+    const long = unit.repeat(20_000)
+    const started = performance.now()
+    trailOf([{ command: long, path: long }])
+    assert.ok(performance.now() - started < 2000, `${JSON.stringify(unit)} took ${Math.round(performance.now() - started)} ms`)
+  }
+})
+
 test('a credential command already in a carried trail is redacted instead of copied forward', () => {
   const before = emptyTrail()
   before.commands.set('curl -u user:hunter22 https://example.com', true)
