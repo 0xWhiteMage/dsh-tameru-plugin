@@ -63,11 +63,14 @@ def main() -> None:
     if exists.returncode != 0:
         run([
             "gh", "release", "create", tag, str(blob), "--repo", REPO,
+            "--prerelease", "--latest=false",
             "--title", f"Harness extract {pin} (CI fixture)",
             "--notes", "Extracted dev/harness tree for CI. Regenerate with scripts/upload_harness_artifact.py on a DSH_PIN bump.",
         ])
     else:
-        # Replace just the asset: the release (and any working fixture) stays up throughout.
+        # Existing fixture releases must stay prereleases and never become Latest;
+        # replace just the asset so the release (and any working fixture) stays up throughout.
+        run(["gh", "release", "edit", tag, "--repo", REPO, "--prerelease", "--latest=false"])
         run(["gh", "release", "upload", tag, str(blob), "--repo", REPO, "--clobber"])
     print(f"uploaded {tag}/{asset} - commit the updated DSH_PIN.sha256 ({digest[:12]}...) with it")
 
