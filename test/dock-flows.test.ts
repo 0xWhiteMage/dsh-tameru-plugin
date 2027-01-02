@@ -126,7 +126,18 @@ function fakeGlobal(cleanups: Cleanup, name: string, value: unknown) {
   })
 }
 
-async function dock(t: TestContext, respond: (request: RequestBody) => Response | Promise<Response>) {
+function textOf(child: Child): string {
+  if (child == null || typeof child === 'boolean') return ''
+  if (typeof child === 'string' || typeof child === 'number') return String(child)
+  if (Array.isArray(child)) return child.map(textOf).join('')
+  return textOf(child.children)
+}
+
+async function dock(
+  t: TestContext,
+  respond: (request: RequestBody) => Response | Promise<Response>,
+  stateResponse?: () => Response | Promise<Response>,
+) {
   const cleanups: Cleanup = []
   t.after(() => { for (const cleanup of cleanups.reverse()) cleanup() })
   const actions: RequestBody[] = []
@@ -140,11 +151,14 @@ async function dock(t: TestContext, respond: (request: RequestBody) => Response 
   fakeGlobal(cleanups, 'window', { innerWidth: 1000, innerHeight: 700, requestAnimationFrame: () => 1, cancelAnimationFrame() {} })
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     const request = JSON.parse(String(init.body)) as RequestBody
-    if (request.endpoint === 'state') return Response.json({
-      ok: true, live: true, python: '/python', engine: { state: 'idle' }, settings: { values: { shorten: true, minConfidence: 0.7 } },
-      pins, limits: { pins: 5, pinChars: 300 },
-      items: [{ ref: 7, tool: 'bash', label: 'npm test', state: 'shortened', onSurface: true, originalChars: 2000, shownChars: 200 }],
-    })
+    if (request.endpoint === 'state') {
+      if (stateResponse) return stateResponse()
+      return Response.json({
+        ok: true, live: true, python: '/python', engine: { state: 'idle' }, settings: { values: { shorten: true, minConfidence: 0.7 } },
+        pins, limits: { pins: 5, pinChars: 300 },
+        items: [{ ref: 7, tool: 'bash', label: 'npm test', state: 'shortened', onSurface: true, originalChars: 2000, shownChars: 200 }],
+      })
+    }
     actions.push(request)
     if (request.endpoint === 'pin') {
       pins = [...pins, String(request.payload.text)]
@@ -257,4 +271,53 @@ test('pin input ignores both IME Enter forms, then submits the finished line and
     { endpoint: 'unpin', payload: { sessionId: 'chat', position: 1 } },
     { endpoint: 'restore-pin', payload: { sessionId: 'chat', text: 'Keep the build log', position: 1 } },
   ])
+})
+
+test('clicking Not connected, Not running or Not running: retrying opens the card with diagnostic guidance even when not live', async t => {
+  const cases = [
+    {
+      label: 'Not connected',
+      stateResponse: () => Promise.reject(new Error('ECONNREFUSED')),
+      expectedGuidance: 'Cannot reach Tameru. Your chat is unchanged. Retrying every few seconds.',
+    },
+    {
+      label: 'Not running',
+      stateResponse: () => Response.json({ ok: true, python: null, engine: { state: 'idle' } }),
+      expectedGuidance: "Python 3.10 or newer was not found, so nothing is shortened. Your chat is unchanged. Name an interpreter in Tameru's settings.",
+    },
+    {
+      label: 'Not running: retrying',
+      stateResponse: () => Response.json({ ok: true, python: '/python', engine: { state: 'disabled' } }),
+      expectedGuidance: 'The engine failed several times, so nothing is shortened. Your chat is unchanged. It retries within 5 minutes.',
+    },
+  ]
+
+  for (const scenario of cases) {
+    await t.test(scenario.label, async sub => {
+      const { render } = await dock(sub, request => assert.fail(`unexpected ${request.endpoint}`), scenario.stateResponse)
+      const before = render()
+      const phrase = requireNode(before, withClass('tameru-phrase'))
+      assert.equal(phrase.type, 'button')
+      assert.equal(textOf(phrase), scenario.label)
+      assert.equal(find(before, withId('tameru-card')), undefined)
+
+      phrase.props.onClick()
+      render()
+      const card = requireNode(render(), withId('tameru-card'))
+      const problem = requireNode(card, withClass('tameru-line problem'))
+      assert.match(textOf(problem), new RegExp(scenario.expectedGuidance.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+
+      requireNode(render(), withClass('tameru-phrase')).props.onClick()
+      assert.equal(find(render(), withId('tameru-card')), undefined)
+    })
+  }
+})
+
+test('non-live Idle status does not render a dead phrase button', async t => {
+  const { render } = await dock(t, request => assert.fail(`unexpected ${request.endpoint}`), () => Response.json({ ok: true, live: false, version: '0.1.0' }))
+  const tree = render()
+  const phrase = requireNode(tree, withClass('tameru-phrase'))
+  assert.equal(phrase.type, 'span')
+  assert.equal(textOf(phrase), 'Idle')
+  assert.equal(find(tree, withId('tameru-card')), undefined)
 })
