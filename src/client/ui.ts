@@ -100,6 +100,10 @@ export function useAnchor(open: boolean, anchor: { current: HTMLElement | null }
   return at
 }
 
+/** True when a keyboard event belongs to an active IME composition (standard flag or legacy keyCode 229). */
+export const isComposingKey = (event: { isComposing?: boolean; keyCode?: number; nativeEvent?: { isComposing?: boolean; keyCode?: number } }): boolean =>
+  Boolean(event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229 || event.nativeEvent?.keyCode === 229)
+
 /** Close on a press outside the given elements, or on Escape: but only an Escape that nothing else has handled and that happens where the
  *  user is (inside one of the elements, or with nothing focused), so the message box's own Escape still reaches the message box. */
 export function useDismiss(open: boolean, inside: Array<{ current: HTMLElement | null }>, close: () => void): void {
@@ -108,7 +112,7 @@ export function useDismiss(open: boolean, inside: Array<{ current: HTMLElement |
     const within = (node: Node | null): boolean => !!node && inside.some(ref => ref.current?.contains(node))
     const onPointer = (event: Event) => { if (!within(event.target as Node | null)) close() }
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event)) return
       const active = document.activeElement
       if (within(active) || active === document.body || active === null) close()
     }
