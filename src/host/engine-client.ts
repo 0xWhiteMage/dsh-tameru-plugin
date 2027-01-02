@@ -72,7 +72,6 @@ export class EngineClient {
   private lastError: string | undefined
   private version: WorkerVersion | undefined
   private caps: WorkerCapabilities | undefined
-  private probeAttempts = 0
   private tail: Promise<unknown> = Promise.resolve()
   private disabledAt = 0
   private readonly startupMs: number
@@ -115,16 +114,12 @@ export class EngineClient {
     this.disabledSteps = 0
     this.failures = []
     this.lastError = undefined
-    // A fresh worker deserves a fresh protocol probe: without this, three failed probes (a worker slow to import at startup) left
-    // `probeAttempts` exhausted for the rest of the session, and every later request silently fell back to the protocol-1 wire — no
-    // `preset`, no `redact_secrets`, no `policy`. A direct `probe()` recovered it, but nothing in the pass calls one.
-    this.probeAttempts = 0
     this.caps = undefined
   }
 
   /**
-   * True when the worker speaks protocol 2 (engine 1.10.0 and later). Asks the worker once, and answers false when it cannot say:
-   * the version 1 fields work with any worker.
+   * True when the worker speaks protocol 2 (engine 1.10.0 and later). Asks until the worker has answered once, and answers false
+   * when it cannot say.
    */
   async speaksV2(maxMs?: number): Promise<boolean> {
     return this.speaksProtocol(2, maxMs)
@@ -158,17 +153,17 @@ export class EngineClient {
 
   private async speaksProtocol(version: number, maxMs?: number): Promise<boolean> {
     if (maxMs !== undefined && maxMs <= 0) return (this.version?.protocol ?? OLDEST_PROTOCOL) >= version
-    if (this.version === undefined && this.probeAttempts < 3) {
-      this.probeAttempts++
-      await this.probe(maxMs)
-    }
+    // No attempt limit here: a worker that will not start or answer is rested by `callNow`, and only a call that gets there can end
+    // that rest.
+    if (this.version === undefined) await this.probe(maxMs)
     return (this.version?.protocol ?? OLDEST_PROTOCOL) >= version
   }
 
   /**
    * Version 2 fields (preset, anchorErrors, redactSecrets, queryParts, policy) go out only when the worker reported protocol 2; to
-   * a worker that reported 1 they are left out and the request is a version 1 request. The caller reads `result.decision` to
-   * know whether the engine decided.
+   * a worker that reported 1 they are left out and the request is a version 1 request. A request for redaction is not sent at all
+   * while the protocol is unknown: leaving the field out would drop the redaction silently. The caller reads `result.decision`
+   * to know whether the engine decided.
    */
   async compress(request: CompressRequest, maxMs?: number): Promise<CompressResult | undefined> {
     const wantsV2 = request.preset !== undefined || request.anchorErrors !== undefined || request.redactSecrets !== undefined || request.queryParts !== undefined || request.policy !== undefined || request.deriveSelectorQuery !== undefined
@@ -178,6 +173,7 @@ export class EngineClient {
     const left = (): number | undefined => maxMs === undefined ? undefined : Math.max(0, maxMs - (Date.now() - started))
     const protocol = request.deriveSelectorQuery !== undefined && (await this.speaksV3(left())) ? PROTOCOL_VERSION
       : wantsV2 && (await this.speaksV2(left())) ? 2 : OLDEST_PROTOCOL
+    if (request.redactSecrets && this.version === undefined) return undefined
     const remaining = left()
     if (remaining !== undefined && remaining <= 0) return undefined
     // a big text takes longer to read: the deadline grows with it, so a healthy worker is not killed for a large result

@@ -20,6 +20,7 @@ for (const failure of ['crash', 'timeout', 'bad JSON', 'sanitized', 'fail open']
       onLine(listener) { line = listener }, onExit(listener) { exit = listener }, kill() { exit() },
       send(value) {
         const request = JSON.parse(value)
+        if (request.op === 'version') return queueMicrotask(() => line(JSON.stringify({ id: request.id, ok: true, result: { engine_version: '1.9.0', protocol: 1, python: '3' } })))
         if (request.op !== 'compress') return
         queueMicrotask(() => {
           if (failure === 'crash') exit()
