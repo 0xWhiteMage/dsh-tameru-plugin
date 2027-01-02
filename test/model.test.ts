@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinChars, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
+import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinChars, pinsOf, problemBanners, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, switchChannel, writeTab } from '../src/client/model.ts'
+import { resolveEffective } from '../src/host/settings.ts'
 
 const state = (extra: Record<string, unknown> = {}) => ({
   live: true,
@@ -87,6 +88,10 @@ test('one count behind everything: shortened and held in full are separate, and 
 test('the one phrase: the most important true thing wins; none claims a saving; raw errors never become the phrase', () => {
   assert.deepEqual(statusOf(null, false, false), { key: 'loading', tone: 'idle' })
   assert.deepEqual(statusOf(null, true, false), { key: 'notConnected', tone: 'problem' })
+  assert.deepEqual(statusOf(state(), true, false), { key: 'notConnected', tone: 'problem' }, 'a dropped connection outranks stale cached state')
+  assert.deepEqual(statusOf(state({ items: [{ ref: 3, state: 'shortened', onSurface: true }] }), true, false), { key: 'notConnected', tone: 'problem' }, 'a dropped connection outranks stale shortened counts')
+  assert.deepEqual(statusOf(state({ python: null, failure: 'boom' }), true, true), { key: 'notConnected', tone: 'problem' }, 'Not connected outranks every other status phrase')
+  assert.deepEqual(statusOf({ live: false }, true, false), { key: 'notConnected', tone: 'problem' }, 'Not connected outranks a stale non-live state')
   assert.equal(statusOf({ live: false }, false, false).key, 'idle')
   assert.deepEqual(statusOf(state({ python: null }), false, false), { key: 'notRunning', tone: 'problem' })
   assert.deepEqual(statusOf(state({ engine: { state: 'disabled' } }), false, false), { key: 'notRunningRetrying', tone: 'problem' })
@@ -146,5 +151,91 @@ test('a channel switch writes every displayed strength setting, while other edit
   const stable = { shorten: true, channel: 'stable', policy: 'every-step', gate: 0.7 }
   assert.deepEqual(settingsPatch(stable, { ...stable, channel: 'beta' }), { shorten: true, channel: 'beta', policy: 'every-step', minConfidence: 0.7 }, 'the applied beta configuration is the one the controls displayed')
   assert.deepEqual(settingsPatch(stable, { ...stable, gate: 0.62 }), { minConfidence: 0.62 })
+  assert.deepEqual(settingsPatch(stable, { ...stable, shorten: false }), { shorten: false })
   assert.deepEqual(settingsPatch(stable, stable), {})
+  const beta = { shorten: true, channel: 'beta', policy: 'plan', gate: 0.55 }
+  assert.deepEqual(settingsPatch(beta, { ...beta, channel: 'stable' }), { shorten: true, channel: 'stable', policy: 'every-step', minConfidence: 0.55 }, 'switching to stable never persists a beta-only policy')
+})
+
+test('switching channel to stable resets beta-only policies and restores an unset beta gate without clobbering stored or edited gates', () => {
+  const betaDefault = { shorten: true, channel: 'beta', policy: 'at-trigger', gate: 0 }
+  assert.deepEqual(
+    switchChannel(betaDefault, 'stable', betaDefault, 0.7),
+    { shorten: true, channel: 'stable', policy: 'every-step', gate: 0.7 },
+    'unset beta at-trigger default gate 0 restores to the stable/stored gate',
+  )
+  assert.deepEqual(
+    switchChannel(betaDefault, 'stable', betaDefault, 0),
+    { shorten: true, channel: 'stable', policy: 'every-step', gate: 0 },
+    'an explicitly stored 0 gate is preserved on stable',
+  )
+  assert.deepEqual(
+    switchChannel({ ...betaDefault, gate: 0.42 }, 'stable', betaDefault, 0.7),
+    { shorten: true, channel: 'stable', policy: 'every-step', gate: 0.42 },
+    'a manually edited gate is not overwritten on channel switch',
+  )
+  for (const policy of ['hybrid', 'plan']) {
+    const beta = { shorten: true, channel: 'beta', policy, gate: 0.55 }
+    assert.deepEqual(switchChannel(beta, 'stable', beta, 0.55), { shorten: true, channel: 'stable', policy: 'every-step', gate: 0.55 })
+  }
+  const stable = { shorten: true, channel: 'stable', policy: 'every-step', gate: 0.7 }
+  assert.deepEqual(switchChannel(stable, 'beta', stable, 0.7), { shorten: true, channel: 'beta', policy: 'every-step', gate: 0.7 })
+})
+
+test('a beta policy switch includes the displayed confidence gate so unset defaults do not shift it silently', () => {
+  for (const nextPolicy of ['hybrid', 'every-step', 'plan'] as const) {
+    const stored = { channel: 'beta' as const }
+    const before = resolveEffective(stored)
+    assert.equal(before.policy, 'at-trigger')
+    assert.equal(before.minConfidence, 0)
+    const base = { shorten: before.shorten, channel: before.channel, policy: before.policy, gate: before.minConfidence }
+    const patch = settingsPatch(base, { ...base, policy: nextPolicy })
+    assert.deepEqual(patch, { policy: nextPolicy, minConfidence: 0 })
+    const after = resolveEffective({ ...stored, ...patch })
+    assert.equal(after.policy, nextPolicy)
+    assert.equal(after.minConfidence, 0, `switching at-trigger -> ${nextPolicy} keeps displayed gate 0`)
+  }
+
+  for (const startPolicy of ['hybrid', 'every-step', 'plan'] as const) {
+    const stored = { channel: 'beta' as const, policy: startPolicy }
+    const before = resolveEffective(stored)
+    assert.equal(before.minConfidence, 0.7)
+    const base = { shorten: before.shorten, channel: before.channel, policy: before.policy, gate: before.minConfidence }
+    const patch = settingsPatch(base, { ...base, policy: 'at-trigger' })
+    assert.deepEqual(patch, { policy: 'at-trigger', minConfidence: 0.7 })
+    const after = resolveEffective({ ...stored, ...patch })
+    assert.equal(after.policy, 'at-trigger')
+    assert.equal(after.minConfidence, 0.7, `switching ${startPolicy} -> at-trigger keeps displayed gate 0.7`)
+  }
+
+  const beta = { shorten: true, channel: 'beta', policy: 'at-trigger', gate: 0 }
+  assert.deepEqual(settingsPatch(beta, { ...beta, policy: 'hybrid', gate: 0.55 }), { policy: 'hybrid', minConfidence: 0.55 })
+  assert.deepEqual(settingsPatch(beta, { ...beta, shorten: false }), { shorten: false }, 'shorten-only edit stays sparse')
+  assert.deepEqual(settingsPatch(beta, { ...beta, gate: 0.42 }), { minConfidence: 0.42 }, 'gate-only edit stays sparse')
+})
+
+test('problem banners show action or host errors alongside missing-Python or resting-engine notices', () => {
+  const missingPython = state({ python: null })
+  const disabledEngine = state({ engine: { state: 'disabled' } })
+  assert.deepEqual(problemBanners(statusOf(null, false, false), null, null), [])
+  assert.deepEqual(problemBanners(statusOf(null, true, false), null, null), [{ key: 'notConnected' }])
+  assert.deepEqual(problemBanners(statusOf({ live: false }, false, true), { live: false, failure: 'ignored' }, { kind: 'pins', raw: 'ignored' }), [])
+  assert.deepEqual(problemBanners(statusOf(missingPython, false, false), missingPython, null), [{ key: 'notRunning' }])
+  assert.deepEqual(
+    problemBanners(statusOf(missingPython, false, true), missingPython, { kind: 'settings', raw: 'invalid python path' }),
+    [{ key: 'problem', detail: 'invalid python path' }, { key: 'notRunning' }],
+  )
+  assert.deepEqual(
+    problemBanners(statusOf(disabledEngine, false, true), disabledEngine, { kind: 'pins', raw: 'disk full' }),
+    [{ key: 'problem', detail: 'disk full' }, { key: 'notRunningRetrying' }],
+  )
+  assert.deepEqual(
+    problemBanners(statusOf(missingPython, false, false), state({ python: null, failure: 'ref 4 gone' }), null),
+    [{ key: 'problem', detail: 'ref 4 gone' }, { key: 'notRunning' }],
+  )
+  assert.deepEqual(
+    problemBanners(statusOf(state(), false, true), state({ failure: 'older' }), { kind: 'hold', raw: 'newer' }),
+    [{ key: 'problem', detail: 'newer' }],
+  )
+  assert.deepEqual(problemBanners(statusOf(state({ failure: '' }), false, false), state({ failure: '' }), null), [])
 })

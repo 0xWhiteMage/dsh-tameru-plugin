@@ -139,6 +139,36 @@ test('dismiss ignores inside presses, handled Escape and Escape in the composer,
   assert.equal(closed, 4)
 })
 
+test('dismiss ignores Escape during IME composition (isComposing or keyCode 229)', t => {
+  const card = {}
+  const body = {}
+  const target = new EventTarget()
+  const doc = {
+    body, activeElement: card as object | null,
+    addEventListener: (type: string, listener: EventListener, capture = false) => target.addEventListener(type, listener, { capture }),
+    removeEventListener: (type: string, listener: EventListener, capture = false) => target.removeEventListener(type, listener, { capture }),
+  }
+  globalForTest(t, 'document', doc)
+  t.after(() => { react.effects.length = 0 })
+  const inside = [{ current: { contains: (node: Node) => node === card } as HTMLElement }]
+  let closed = 0
+  const event = (data: Record<string, unknown>) => {
+    const ev = new Event('keydown', { cancelable: true })
+    for (const [key, value] of Object.entries(data)) Object.defineProperty(ev, key, { value })
+    target.dispatchEvent(ev)
+  }
+
+  useDismiss(true, inside, () => { closed++ })
+  const cleanup = runEffect()
+  event({ key: 'Escape', isComposing: true })
+  event({ key: 'Escape', keyCode: 229 })
+  assert.equal(closed, 0)
+  event({ key: 'Escape', isComposing: false, keyCode: 27 })
+  assert.equal(closed, 1)
+  assert.ok(typeof cleanup === 'function')
+  cleanup()
+})
+
 test('tab handoff ignores hidden elements but keeps the active element in document order', t => {
   const visible = { offsetParent: {} }
   const hidden = { offsetParent: null }

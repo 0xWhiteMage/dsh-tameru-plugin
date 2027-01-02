@@ -3,10 +3,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { planPass, type PlanClient, type PlanPassContext } from '../src/host/plan.ts'
+import { RESTORE_REPLIES } from '../src/host/originals.ts'
 import { STOCK_PRUNE_DEFAULTS } from '../src/host/stub.ts'
-import { type Message, type SessionEvent } from '../src/host/messages.ts'
-import { itemKey, type SessionLike } from '../src/host/shorten.ts'
-import { fromWireResult } from '../src/shared/protocol.ts'
+import { KEPT_PREFIX, RESTORED_PREFIX, type Message, type SessionEvent } from '../src/host/messages.ts'
+import { PASS_BUDGET_MS, itemKey, setPassBudgetMs, type SessionLike } from '../src/host/shorten.ts'
+import { fromWireResult, type CompressResult } from '../src/shared/protocol.ts'
 
 type LogEvent = SessionEvent & { sourceEventSeqs?: number[] }
 type AppendOptions = { sourceEventSeqs?: number[]; surfaceOp?: { op: 'replace'; startSeq: number; endSeq: number } }
@@ -287,4 +288,181 @@ test('planPass falls back to bounded withholding when a screened extract cannot 
   assert.ok(text.includes('[§] (flagged block withheld)'), 'bounded withholding is applied for oversized screened output')
   assert.ok(!text.includes('[... tool result middle pruned ...]'), 'unscreened stock stub is not written')
   assert.ok(!text.includes(output.slice(0, 100)), 'raw unscreened output is withheld')
+})
+
+test('bgClient precomputes an expired restored result from its original text, without poisoning extractCache', async () => {
+  const { ctx, events, result, session } = planWorld()
+  const original = result.seq
+  session.append('tool/result', {
+    message: tool(`${RESTORED_PREFIX}at the user's request; reference ${original}]\n${output}`),
+  }, { surfaceOp: { op: 'replace', startSeq: original, endSeq: original }, sourceEventSeqs: [original, original] })
+  for (let i = 0; i < RESTORE_REPLIES; i++) session.append('assistant/message', { message: assistant })
+
+  const bgInputs: string[] = []
+  let inlineCalls = 0
+  ctx.extractCache = new Map<string, Promise<CompressResult | undefined>>()
+  ctx.bgClient = {
+    compress: async request => {
+      bgInputs.push(request.text)
+      const firstLine = request.text.split('\n')[0] ?? ''
+      return fromWireResult({ text: `${firstLine}\ncompressed summary`, fail_open: false, confidence: 0.9, sanitized: false, decision: { accept: true, reason: 'ok', basis: '' } })
+    },
+  }
+  ctx.client.compress = async () => { inlineCalls++; return undefined }
+  ctx.client.plan = async request => ({
+    event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+    actions: request.items.filter(item => item.stockAction === 'cut').map(item => ({ id: item.id, event: 'trigger', action: 'extract' as const, reason: 'ok', pHat: null, V: null, L: null })),
+    predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+  })
+
+  const outcome = await planPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  assert.equal(bgInputs.length, 1, 'bgClient precomputes the expired restored result')
+  assert.equal(bgInputs[0], output, 'bgClient receives the original text without the restore header')
+  assert.equal(inlineCalls, 0, 'the inline loop reuses the clean cached background extract')
+  const replacement = outcome.kind === 'applied' ? events[outcome.applied[0]!.replacementSeq]! : undefined
+  const text = replacement?.data.message?.content[0]?.text ?? ''
+  assert.match(text, new RegExp(`^\\[Tameru: shortened from [\\d,]+ to [\\d,]+ characters; read the original with tameru_read_original ref=${original}\\]\\n`))
+  assert.ok(!text.includes(RESTORED_PREFIX), 'the written extract must not contain a nested restore header')
+})
+
+test('bgClient skips kept and un-expired restored items so they never waste calls or poison extractCache', async () => {
+  const { ctx, events, result, session } = planWorld()
+  session.append('assistant/message', { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'keep-call', name: 'bash', arguments: 'cat log' }] } })
+  const originalKept = session.append('tool/result', {
+    message: { role: 'tool', content: [{ type: 'text', text: output }], source: { kind: 'tool', name: 'bash', callId: 'keep-call' } },
+  }).seq
+  session.append('tool/result', {
+    message: { role: 'tool', content: [{ type: 'text', text: `${KEPT_PREFIX}by the user; reference ${originalKept}]\n${output}` }], source: { kind: 'tool', name: 'bash', callId: 'keep-call' } },
+  }, { surfaceOp: { op: 'replace', startSeq: originalKept, endSeq: originalKept }, sourceEventSeqs: [originalKept, originalKept] })
+
+  const originalRestored = result.seq
+  session.append('tool/result', {
+    message: tool(`${RESTORED_PREFIX}at the user's request; reference ${originalRestored}]\n${output}`),
+  }, { surfaceOp: { op: 'replace', startSeq: originalRestored, endSeq: originalRestored }, sourceEventSeqs: [originalRestored, originalRestored] })
+  // Only RESTORE_REPLIES - 1 replies since the restore (one short of expiry).
+  for (let i = 0; i < RESTORE_REPLIES - 1; i++) session.append('assistant/message', { message: assistant })
+
+  const bgInputs: string[] = []
+  ctx.extractCache = new Map<string, Promise<CompressResult | undefined>>()
+  ctx.bgClient = {
+    compress: async request => {
+      bgInputs.push(request.text)
+      const firstLine = request.text.split('\n')[0] ?? ''
+      return fromWireResult({ text: `${firstLine}\ncompressed summary`, fail_open: false, confidence: 0.9, sanitized: false, decision: { accept: true, reason: 'ok', basis: '' } })
+    },
+  }
+  ctx.client.compress = async () => undefined
+  ctx.client.plan = async request => ({
+    event: 'trigger', hostMode: 'prune', acted: false, gate: 'hysteresis',
+    actions: request.items.filter(item => item.stockAction === 'cut').map(item => ({ id: item.id, event: 'trigger', action: 'keep' as const, reason: 'hold', pHat: null, V: null, L: null })),
+    predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+  })
+
+  const first = await planPass(ctx)
+  assert.deepEqual(first, { kind: 'skipped', reason: 'no_candidates' })
+  assert.deepEqual(bgInputs, [], 'neither kept nor un-expired restored items are sent to bgClient')
+  assert.equal(ctx.extractCache.size, 0, 'extractCache stays clean while the restore has not expired')
+
+  // One more reply expires the restored item; the kept item remains ineligible.
+  session.append('assistant/message', { message: assistant })
+  ctx.client.plan = async request => ({
+    event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+    actions: request.items.filter(item => item.stockAction === 'cut').map(item => ({
+      id: item.id, event: 'trigger', action: item.candidate ? 'extract' as const : 'stub' as const, reason: 'ok', pHat: null, V: null, L: null,
+    })),
+    predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+  })
+  const second = await planPass(ctx)
+  assert.equal(second.kind, 'applied')
+  assert.equal(bgInputs.length, 1, 'only the newly expired restored item is precomputed')
+  assert.equal(bgInputs[0], output, 'bgClient receives the unprefixed original text')
+  const restoredApplied = second.kind === 'applied' ? second.applied.find(a => events[a.replacementSeq]!.data.message!.content[0]!.text!.includes(`ref=${originalRestored}]`)) : undefined
+  assert.ok(restoredApplied, 'the expired restored item was extracted')
+  const written = events[restoredApplied!.replacementSeq]!.data.message!.content[0]!.text!
+  assert.ok(!written.includes(RESTORED_PREFIX), 'no nested restore header in the extracted replacement')
+})
+
+test('bgClient skips items over the worker wire cap', async () => {
+  const { ctx, events, result } = planWorld()
+  const huge = '\u{1f600}'.repeat(6_000_000)
+  events[result.seq]!.data.message!.content = [{ type: 'text', text: huge }]
+  const bgCalls: number[] = []
+  const inlineCalls: number[] = []
+  ctx.extractCache = new Map<string, Promise<CompressResult | undefined>>()
+  ctx.bgClient = { compress: async request => { bgCalls.push(request.text.length); return undefined } }
+  ctx.client.compress = async request => { inlineCalls.push(request.text.length); return undefined }
+  ctx.client.plan = async request => ({
+    event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+    actions: request.items.filter(item => item.stockAction === 'cut').map(item => ({ id: item.id, event: 'trigger', action: 'stub' as const, reason: 'too_large', pHat: null, V: null, L: null })),
+    predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+  })
+
+  const outcome = await planPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  assert.deepEqual(bgCalls, [], 'bgClient must not be called for items over the wire cap')
+  assert.deepEqual(inlineCalls, [], 'client must not be called for items over the wire cap')
+  assert.equal(ctx.extractCache.size, 0, 'extractCache must not record an over-wire-cap item')
+})
+
+test('bgClient still precomputes ordinary tool output whose own text begins with a Tameru prefix', async () => {
+  const { ctx, events, result } = planWorld()
+  const forged = `${RESTORED_PREFIX}at the user's request; reference 999]\n${output}`
+  events[result.seq]!.data.message!.content = [{ type: 'text', text: forged }]
+  const bgInputs: string[] = []
+  ctx.extractCache = new Map<string, Promise<CompressResult | undefined>>()
+  ctx.bgClient = {
+    compress: async request => {
+      bgInputs.push(request.text)
+      return fromWireResult({ text: 'compressed forged', fail_open: false, confidence: 0.9, sanitized: false, decision: { accept: true, reason: 'ok', basis: '' } })
+    },
+  }
+  ctx.client.compress = async () => undefined
+  ctx.client.plan = async request => ({
+    event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+    actions: request.items.filter(item => item.stockAction === 'cut').map(item => ({ id: item.id, event: 'trigger', action: 'extract' as const, reason: 'ok', pHat: null, V: null, L: null })),
+    predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+  })
+
+  const outcome = await planPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  assert.deepEqual(bgInputs, [forged], 'an ordinary tool result without sourceEventSeqs is still precomputed as-is')
+})
+
+test('planPass passes the remaining pass budget to client.plan', async () => {
+  const { ctx } = planWorld()
+  let receivedCap: number | undefined
+  ctx.client.plan = async (request, maxMs?: number) => {
+    receivedCap = maxMs
+    return {
+      event: 'trigger', hostMode: 'prune', acted: true, gate: 'acted',
+      actions: request.items.map(item => ({ id: item.id, event: 'trigger', action: 'stub' as const, reason: 'for_test', pHat: null, V: null, L: null })),
+      predictedCharsAfter: 0, predictedCharsStock: 0, predictedV: 0, predictedL: 0,
+    }
+  }
+  const outcome = await planPass(ctx)
+  assert.equal(outcome.kind, 'applied')
+  assert.ok(receivedCap !== undefined && receivedCap > 0 && receivedCap <= PASS_BUDGET_MS, `plan cap ${receivedCap} within (0, ${PASS_BUDGET_MS}]`)
+})
+
+test('planPass skips client.plan when the pass budget is already exhausted', async () => {
+  const { ctx } = planWorld()
+  const prevBudget = PASS_BUDGET_MS
+  let planCalled = false
+  ctx.client.compress = async () => {
+    await new Promise(resolve => setTimeout(resolve, 25))
+    return undefined
+  }
+  ctx.client.plan = async () => {
+    planCalled = true
+    return undefined
+  }
+  setPassBudgetMs(5)
+  try {
+    const outcome = await planPass(ctx)
+    assert.equal(planCalled, false, 'client.plan must not be called once PASS_BUDGET_MS is exhausted')
+    assert.deepEqual(outcome, { kind: 'skipped', reason: 'over_budget' })
+  } finally {
+    setPassBudgetMs(prevBudget)
+  }
 })

@@ -11,7 +11,7 @@ export function readSaved(directory: string): TameruSettings {
   return loadSaved(directory) ?? {}
 }
 
-/** The saved settings, or `undefined` when the file is there but could not be read. */
+/** The saved settings, `{}` when no file exists yet, or `undefined` when the file is there but could not be read or parsed as version 2. */
 export function loadSaved(directory: string): TameruSettings | undefined {
   let text: string | undefined
   try {
@@ -19,13 +19,17 @@ export function loadSaved(directory: string): TameruSettings | undefined {
   } catch {
     return undefined
   }
+  if (text === undefined) return {}
   try {
-    const parsed = JSON.parse(text ?? '') as { version?: number; settings?: unknown }
-    if (parsed?.version === 2) return normalizeSettings(parsed.settings)
+    const parsed: unknown = JSON.parse(text)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+    const record = parsed as { version?: unknown; settings?: unknown }
+    if (record.version !== 2) return undefined
+    if (typeof record.settings !== 'object' || record.settings === null || Array.isArray(record.settings)) return undefined
+    return normalizeSettings(record.settings)
   } catch {
-    // missing or damaged: nothing saved
+    return undefined
   }
-  return {}
 }
 
 /** Write the saved settings atomically. Returns an error message, or `undefined` on success. */

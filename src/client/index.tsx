@@ -3,9 +3,9 @@
 // move. The rules are docs/PLUGIN-UI.md in the engine repository, shared with the Hermes plugin. Every class is `tameru-*`.
 import { createPortal } from 'react-dom'
 import { Component, useCallback, useEffect, useRef, useState } from 'react'
-import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab, type Json, type StrengthId, type TabId, pinChars } from './model.ts'
+import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, problemBanners, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, switchChannel, writeTab, type Json, type ProblemBanner, type StrengthId, type TabId, pinChars } from './model.ts'
 import { copy, type Copy } from './text.ts'
-import { Drawn, Fragment, Icon, Ring, Tip, focusables, h, useAnchor, useDismiss } from './ui.ts'
+import { Drawn, Fragment, Icon, Ring, Tip, focusables, h, isComposingKey, useAnchor, useDismiss } from './ui.ts'
 
 export const inject = ['slots']
 
@@ -42,7 +42,7 @@ const STYLE = `
 .tameru-name { flex: none; white-space: nowrap; font-weight: 600; color: var(--t-fg1); cursor: default; }
 .tameru-name small { font-size: var(--t-fs-s); line-height: var(--t-lh-s); font-weight: 400; color: var(--t-fg3); margin-left: 4px; }
 .tameru-phrase { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; color: var(--t-fg3); padding: 2px 6px; border-radius: 6px; }
-.tameru-phrase:hover { background: var(--t-hover); color: var(--t-fg2); }
+button.tameru-phrase:hover { background: var(--t-hover); color: var(--t-fg2); }
 .tameru-gauge { flex: none; display: inline-flex; align-items: center; gap: 6px; cursor: default; font-variant-numeric: tabular-nums; }
 .tameru-gauge b { font-weight: 500; color: var(--t-fg1); } .tameru-gauge small { font-size: var(--t-fs-s); line-height: var(--t-lh-s); color: var(--t-fg3); }
 .tameru-sep { flex: none; width: 1px; height: 16px; background: var(--dsw-alias-border-l2, var(--t-line)); }
@@ -80,7 +80,7 @@ const STYLE = `
 .tameru-act { flex: none; width: 72px; display: flex; justify-content: flex-end; }
 .tameru-act .next { font-size: var(--t-fs-s); line-height: var(--t-lh-s); color: var(--t-fg3); padding-right: 8px; }
 .tameru-keep { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 8px; border-radius: 999px; font-size: var(--t-fs-s); line-height: var(--t-lh-s); color: var(--t-fg3); }
-.tameru-keep:hover { background: var(--t-hover); color: var(--t-fg2); } .tameru-keep.on { color: var(--t-fg1); }
+.tameru-keep:hover:not(:disabled) { background: var(--t-hover); color: var(--t-fg2); } .tameru-keep.on { color: var(--t-fg1); } .tameru-keep:disabled { opacity: .55; cursor: default; }
 .tameru-cap { display: flex; align-items: center; margin-bottom: 2px; font-size: var(--t-fs-s); line-height: var(--t-lh-s); color: var(--t-fg3); }
 .tameru-cap span:first-child { flex: 1; } .tameru-cap .cell { flex: none; width: 96px; text-align: right; margin-right: 28px; } .tameru-cap .spacer { flex: none; width: 72px; }
 .tameru-divider { margin: 8px 8px 4px; color: var(--t-fg3); font-size: var(--t-fs-s); line-height: var(--t-lh-s); }
@@ -173,15 +173,15 @@ async function call(endpoint: string, payload: Json, signal?: AbortSignal): Prom
 /** Which side of the viewer was last chosen: remembered for the session, so a reader of originals reaches them in one click. */
 let lastSide: 'shown' | 'original' = 'shown'
 
-function IconButton(props: { icon: any; label: string; tip?: string; id?: string; disabled?: boolean; onClick: () => void }) {
+function IconButton(props: { icon: any; label: string; tip?: string; id?: string; disabled?: boolean; onClick: (e: any) => void }) {
   return h(Tip, { label: props.tip ?? props.label },
     h('button', { type: 'button', id: props.id, className: 'tameru-ib', 'aria-label': props.label, disabled: props.disabled, onClick: props.onClick }, h(Icon, { name: props.icon })))
 }
 
 /** The one Keep control: lock plus word, and the same in the row and the viewer. */
-function KeepButton({ item, t, act }: { item: Json; t: Copy; act: (op: string, ref: number) => void }) {
+function KeepButton({ item, t, act, disabled = false }: { item: Json; t: Copy; act: (op: string, ref: number) => void; disabled?: boolean }) {
   const kept = item.state === 'kept' || item.state === 'restored'
-  const button = h('button', { type: 'button', className: `tameru-keep${kept ? ' on' : ''}`, 'aria-label': kept ? `${t.kept}: ${t.releaseTip}` : `${t.keep} ${item.tool}`, onClick: () => act(kept ? 'unkeep' : 'keep', item.ref) },
+  const button = h('button', { type: 'button', className: `tameru-keep${kept ? ' on' : ''}`, 'aria-label': kept ? `${t.kept}: ${t.releaseTip}` : `${t.keep} ${item.tool}`, disabled, onClick: () => act(kept ? 'unkeep' : 'keep', item.ref) },
     h(Drawn, { name: kept ? 'lockFilled' : 'lock' }), kept ? t.kept : t.keep)
   return kept ? h(Tip, { label: t.releaseTip }, button) : button
 }
@@ -195,7 +195,7 @@ function Sizes({ item, t }: { item: Json; t: Copy }) {
   return item.cutByHarness ? h(Tip, { label: t.trimmed }, group) : group
 }
 
-function Row({ item, t, act, open }: { item: Json; t: Copy; act: (op: string, ref: number) => void; open: () => void }) {
+function Row({ item, t, act, busy, open }: { item: Json; t: Copy; act: (op: string, ref: number) => void; busy?: boolean; open: () => void }) {
   return h('div', { className: 'tameru-row' },
     h('button', { type: 'button', className: 'tameru-rowmain', onClick: open },
       h('span', { className: 'tameru-tool' }, item.tool || '—'),
@@ -203,27 +203,46 @@ function Row({ item, t, act, open }: { item: Json; t: Copy; act: (op: string, re
       h(Sizes, { item, t }),
       h('span', { className: 'tameru-rowgo', 'aria-hidden': true }, h(Icon, { name: 'right', size: 12 }))),
     h('span', { className: 'tameru-act' },
-      item.queued ? h(Tip, { label: t.waitingTip }, h('span', { className: 'next' }, t.nextStep)) : h(KeepButton, { item, t, act })))
+      item.queued ? h(Tip, { label: t.waitingTip }, h('span', { className: 'next' }, t.nextStep)) : h(KeepButton, { item, t, act, disabled: busy })))
 }
 
-function Viewer({ item, sessionId, t, act, notice, problem, onBack, onClose }: { item: Json; sessionId: string; t: Copy; act: (op: string, ref: number) => void; notice: string; problem: any; onBack: () => void; onClose: () => void }) {
+function Viewer({ item, sessionId, t, act, busy, notice, problem, onBack, onClose }: { item: Json; sessionId: string; t: Copy; act: (op: string, ref: number) => void; busy?: boolean; notice: string; problem: any; onBack: () => void; onClose: () => void }) {
   const [side, setSide] = useState<'shown' | 'original'>(lastSide)
   const [pages, setPages] = useState<Json[]>([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
-  const sideRef = useRef(side)
-  sideRef.current = side
+  const requestRef = useRef(0)
   const fetchPage = useCallback((offset: number, replace: boolean) => {
-    const which = side
+    const id = ++requestRef.current
     setLoading(true)
-    return call('view', { sessionId, ref: item.ref, which, offset }).then(
-      r => { if (sideRef.current !== which) return; if (r.ok) { setError(''); setPages(replace ? [r] : previous => [...previous, r]) } else setError(r.error); setLoading(false) },
-      () => { if (sideRef.current !== which) return; setError(t.unreachable); setLoading(false) },
+    if (replace) { setPages([]); setError('') }
+    return call('view', { sessionId, ref: item.ref, which: side, offset }).then(
+      r => {
+        if (requestRef.current !== id) return
+        if (r.ok) { setError(''); setPages(replace ? [r] : previous => [...previous, r]) }
+        else { if (replace) setPages([]); setError(r.error) }
+        setLoading(false)
+      },
+      () => {
+        if (requestRef.current !== id) return
+        if (replace) setPages([])
+        setError(t.unreachable)
+        setLoading(false)
+      },
     )
   }, [sessionId, item.ref, side, t.unreachable])
   useEffect(() => { void fetchPage(0, true) }, [fetchPage, item.state])
+  useEffect(() => () => { requestRef.current += 1 }, [])
   useEffect(() => { document.getElementById('tameru-back')?.focus() }, [])
-  const choose = (next: 'shown' | 'original') => { lastSide = next; setSide(next) }
+  const choose = (next: 'shown' | 'original') => {
+    lastSide = next
+    if (next === side) return
+    requestRef.current += 1
+    setPages([])
+    setError('')
+    setLoading(true)
+    setSide(next)
+  }
   const last = pages[pages.length - 1]
   const text = pages.map(page => page.text).join('')
   return h(Fragment, null,
@@ -233,7 +252,7 @@ function Viewer({ item, sessionId, t, act, notice, problem, onBack, onClose }: {
       h('div', { className: 'tameru-seg', role: 'group', 'aria-label': t.aiSees },
         h('button', { type: 'button', 'aria-pressed': side === 'shown', onClick: () => choose('shown') }, t.aiSees),
         h('button', { type: 'button', 'aria-pressed': side === 'original', onClick: () => choose('original') }, t.original)),
-      item.queued ? null : h(KeepButton, { item, t, act }),
+      item.queued ? null : h(KeepButton, { item, t, act, disabled: busy }),
       h(IconButton, { icon: 'close', label: t.close, onClick: onClose })),
     h('div', { className: 'tameru-body' },
       problem,
@@ -243,7 +262,7 @@ function Viewer({ item, sessionId, t, act, notice, problem, onBack, onClose }: {
       last && last.end < last.total ? h('button', { type: 'button', className: 'tameru-more', disabled: loading, onClick: () => void fetchPage(last.end, false) }, t.loadMore) : null))
 }
 
-function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessionId: string; refresh: () => void; t: Copy; onProblem: (raw: string) => void }) {
+function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessionId: string; refresh: () => Promise<void>; t: Copy; onProblem: (raw: string) => void }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [removed, setRemoved] = useState<{ text: string; position: number } | null>(null)
@@ -258,7 +277,7 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
     setBusy(true)
     const r = await call('pin', { sessionId, text: value }).catch(() => ({ ok: false, error: t.unreachable }))
     setBusy(false)
-    if (r.ok) { refresh(); return true }
+    if (r.ok) { void refresh(); return true }
     onProblem(String(r.error))
     return false
   }
@@ -266,18 +285,23 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
     if (busy) return
     setBusy(true)
     const r = await call('restore-pin', { sessionId, text: value.text, position: value.position }).catch(() => ({ ok: false, error: t.unreachable }))
+    if (r.ok) await refresh()
+    else onProblem(String(r.error))
     setBusy(false)
-    if (r.ok) { refresh(); return }
-    onProblem(String(r.error))
   }
   const chars = pinChars(text)
   const over = max !== undefined && chars > max
   const submit = async () => { if (!over && await add(text)) { setText(''); document.getElementById('tameru-pin-input')?.focus() } }
 
+  // removing goes by position, so it stays locked until the renumbered list is on screen
   const remove = async (position: number, value: string) => {
+    if (busy) return
+    setBusy(true)
     const r = await call('unpin', { sessionId, position }).catch(() => ({ ok: false, error: t.unreachable }))
-    if (!r.ok) { onProblem(String(r.error)); return }
-    refresh()
+    if (r.ok) await refresh()
+    else onProblem(String(r.error))
+    setBusy(false)
+    if (!r.ok) return
     setRemoved({ text: value, position })
     clearTimeout(undoTimer.current)
     undoTimer.current = setTimeout(() => setRemoved(null), UNDO_MS)
@@ -286,12 +310,14 @@ function Pins({ state, sessionId, refresh, t, onProblem }: { state: Json; sessio
   useEffect(() => { document.getElementById('tameru-pin-input')?.focus(); return () => clearTimeout(undoTimer.current) }, [])
   return h(Fragment, null,
     pins.length === 0 ? h('div', { className: 'tameru-line' }, t.pinsEmpty) : pins.map(({ text: pin, position }) =>
-      h('div', { className: 'tameru-pin', key: `${position}:${pin}` }, h('span', { title: pin }, pin), h(IconButton, { icon: 'trash', label: `${t.removed}: ${pin}`, tip: t.removed, onClick: () => void remove(position, pin) }))),
-    removed !== null ? h('div', { className: 'tameru-undo', role: 'status' }, t.removed, h('button', { type: 'button', onClick: () => { const value = removed; setRemoved(null); void restore(value) } }, t.undo)) : null,
+      h('div', { className: 'tameru-pin', key: `${position}:${pin}` }, h('span', { title: pin }, pin), h(IconButton, { icon: 'trash', label: `${t.removed}: ${pin}`, tip: t.removed, disabled: busy,
+        // the next pin moves up under the pointer, so the second click of a double-click would land on it
+        onClick: e => { if (!(e?.detail > 1)) void remove(position, pin) } }))),
+    removed !== null ? h('div', { className: 'tameru-undo', role: 'status' }, t.removed, h('button', { type: 'button', disabled: busy, onClick: () => { const value = removed; setRemoved(null); void restore(value) } }, t.undo)) : null,
     full ? h('div', { className: 'tameru-line' }, t.pinsLimit(pins.length, limit!))
       : h('div', { className: 'tameru-add' },
           h('input', { id: 'tameru-pin-input', type: 'text', value: text, placeholder: t.pinPlaceholder, 'aria-label': t.pinPlaceholder, onChange: (e: any) => setText(e.target.value),
-            onKeyDown: (e: any) => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) { e.preventDefault(); void submit() } } }),
+            onKeyDown: (e: any) => { if (e.key === 'Enter' && !isComposingKey(e)) { e.preventDefault(); void submit() } } }),
           max !== undefined && chars >= max * 0.8 ? h('span', { className: over ? 'tameru-count problem' : 'tameru-count' }, `${chars}/${max}`) : null,
           h(IconButton, { icon: 'plus', label: t.pinPlaceholder, disabled: busy || !text.trim() || over, onClick: () => void submit() })),
     h('div', { className: 'tameru-line', style: { margin: '6px 8px 0' } }, t.pinsWarning))
@@ -311,18 +337,30 @@ function Settings({ state, t, send, compact = false }: { state: Json; t: Copy; s
   const [gateText, setGateText] = useState(String(base.gate))
   const [busy, setBusy] = useState(false)
   const form = useRef<HTMLFormElement | null>(null)
+  const baseRef = useRef(base)
+  baseRef.current = base
+  const sync = (next: typeof base) => {
+    setShorten(next.shorten)
+    setChannel(next.channel)
+    setPolicy(next.policy)
+    setGateText(String(next.gate))
+  }
   const baseKey = [base.shorten, base.channel, base.policy, base.gate].join('|')
   const previousBaseKey = useRef(baseKey)
   useEffect(() => {
     if (previousBaseKey.current === baseKey) return
     previousBaseKey.current = baseKey
-    setShorten(base.shorten)
-    setChannel(base.channel)
-    setPolicy(base.policy)
-    setGateText(String(base.gate))
+    sync(base)
   }, [baseKey, base.shorten, base.channel, base.policy, base.gate])
   const gate = Number(gateText)
   const valid = gateText.trim() !== '' && Number.isFinite(gate) && gate >= 0 && gate <= 1
+  const storedGate = typeof state.settings?.values?.minConfidence === 'number' ? state.settings.values.minConfidence : undefined
+  const pickChannel = (nextChannel: string) => {
+    const next = switchChannel({ shorten, channel, policy, gate: valid ? gate : Number.NaN }, nextChannel, base, storedGate)
+    setChannel(next.channel)
+    setPolicy(next.policy)
+    if (valid && Math.abs(next.gate - gate) > 1e-9) setGateText(String(next.gate))
+  }
   const patch = valid ? settingsPatch(base, { shorten, channel, policy, gate }) : {}
   const changed = Object.keys(patch).length > 0
   const finish = () => setBusy(false)
@@ -338,7 +376,7 @@ function Settings({ state, t, send, compact = false }: { state: Json; t: Copy; s
     if (busy) return
     let failed = false
     setBusy(true)
-    void send({ shorten: null, channel: null, policy: null, minConfidence: null }, () => { failed = true }).then(() => { finish(); if (!failed) focusSavedControl() }, finish)
+    void send({ shorten: null, channel: null, policy: null, minConfidence: null }, () => { failed = true }).then(() => { finish(); if (!failed) { sync(baseRef.current); focusSavedControl() } }, finish)
   }
   const choice = (values: string[], current: string, pick: (value: string) => void, label: string, policies = false, disabled: (value: string) => boolean = () => false) =>
     h('span', { className: `tameru-choice${policies ? ' policies' : ''}`, role: 'group', 'aria-label': label },
@@ -350,7 +388,7 @@ function Settings({ state, t, send, compact = false }: { state: Json; t: Copy; s
     compact ? null : h('div', { className: 'tameru-line' }, t.settings.intro),
     row(t.settings.shortening, t.settings.shorteningLine,
       h('input', { type: 'checkbox', checked: shorten, 'aria-label': t.settings.shortening, onChange: (e: any) => setShorten(!!e.target.checked) })),
-    row(t.settings.channel, t.settings.channelLine, choice(['stable', 'beta'], channel, setChannel, t.settings.channel)),
+    row(t.settings.channel, t.settings.channelLine, choice(['stable', 'beta'], channel, pickChannel, t.settings.channel)),
     row(t.settings.policy, t.settings.policyLine, choice(['every-step', 'at-trigger', 'hybrid', 'plan'], policy, setPolicy, t.settings.policy, true, value => channel === 'stable' && value !== 'every-step')),
     row(t.settings.gate, t.settings.gateLine,
       h('span', { className: 'tameru-gatepair' },
@@ -387,7 +425,7 @@ function StrengthMenu({ current, t, onPick, state, send, problem }: { current: S
   }, [open, !!anchored])
   const ids: StrengthId[] = ['off', 'less', 'normal', 'more']
   const onPanelKey = (e: any) => {
-    if (e.key === 'Escape') { e.preventDefault(); setOpen(false); button.current?.focus(); return }
+    if (e.key === 'Escape' && !isComposingKey(e)) { e.preventDefault(); setOpen(false); button.current?.focus(); return }
     const preset = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('tameru-preset')
     if (preset && ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
       const items = [...(menu.current?.querySelectorAll<HTMLElement>('.tameru-preset') ?? [])]
@@ -513,13 +551,33 @@ function Bar(props: Json) {
     if (open && tab === next && viewing === null) { close(); return }
     setTab(next); writeTab(next); setViewing(null); setNotice(''); setOpen(true)
   }
-  const goBack = (id: string) => { close(); setTimeout(() => (document.getElementById(id) ?? document.getElementById('tameru-strength'))?.focus(), 0) }
+  const goBack = (id: string) => { close(); setTimeout(() => (document.getElementById(id) ?? document.getElementById('tameru-strength') ?? document.getElementById('tameru-phrase'))?.focus(), 0) }
 
+  const [pendingHolds, setPendingHolds] = useState<ReadonlySet<string>>(() => new Set())
+  const holding = useRef<Set<string>>(new Set())
   const act = async (op: string, ref: number) => {
-    if (!sessionId) return
-    const r = await call('hold', { sessionId, op, ref }).catch(() => ({ ok: false, error: t.unreachable }))
-    if (r.ok) { setProblem(previous => (previous?.kind === 'hold' ? null : previous)); setNotice(op === 'unkeep' ? t.releaseConfirm : t.keepConfirm) } else { setNotice(''); setProblem({ kind: 'hold', raw: String(r.error) }) }
-    await load(undefined, true)
+    const asked = sessionId
+    if (!asked) return
+    const key = `${asked}:${ref}`
+    if (holding.current.has(key)) return
+    holding.current.add(key)
+    setPendingHolds(previous => { const next = new Set(previous); next.add(key); return next })
+    try {
+      const r = await call('hold', { sessionId: asked, op, ref }).catch(() => ({ ok: false, error: t.unreachable }))
+      if (current.current === asked) {
+        if (r.ok) { setProblem(previous => (previous?.kind === 'hold' ? null : previous)); setNotice(op === 'unkeep' ? t.releaseConfirm : t.keepConfirm) }
+        else { setNotice(''); setProblem({ kind: 'hold', raw: String(r.error) }) }
+        await load(undefined, true)
+      }
+    } finally {
+      holding.current.delete(key)
+      setPendingHolds(previous => {
+        if (!previous.has(key)) return previous
+        const next = new Set(previous)
+        next.delete(key)
+        return next
+      })
+    }
   }
   const send = async (patch: Json, revert: () => void) => {
     const r = await call('settings', { patch }).catch(() => ({ ok: false, error: t.unreachable }))
@@ -542,22 +600,26 @@ function Bar(props: Json) {
   const pinCount = live ? pinsOf(state).length : 0
   const viewed = viewing === null ? undefined : [...shortened, ...kept].find(item => item.ref === viewing)
   const tabs: TabId[] = ['results', 'pins', 'settings']
-  const problemLine = status.tone === 'problem' && live || status.key === 'notConnected' || status.key === 'notRunning' || status.key === 'notRunningRetrying'
-    ? h('div', { className: 'tameru-line problem' }, h(Icon, { name: 'warn', size: 13 }), h('span', null,
-        status.key === 'notRunning' ? t.problems.notRunning : status.key === 'notRunningRetrying' ? t.problems.notRunningRetrying : status.key === 'notConnected' ? t.problems.notConnected : t.problems.problem,
-        status.key === 'problem' ? h('small', null, `${t.problems.details} ${problem?.raw ?? state?.failure ?? ''}`) : null))
-    : null
+  const banners = problemBanners(status, state, problem)
+  const renderBanner = (banner: ProblemBanner) =>
+    h('div', { key: banner.key, className: 'tameru-line problem' }, h(Icon, { name: 'warn', size: 13 }), h('span', null,
+      banner.key === 'notRunning' ? t.problems.notRunning : banner.key === 'notRunningRetrying' ? t.problems.notRunningRetrying : banner.key === 'notConnected' ? t.problems.notConnected : t.problems.problem,
+      banner.key === 'problem' ? h('small', null, `${t.problems.details} ${banner.detail}`) : null))
+  const problemLine = banners.length > 0 ? h(Fragment, null, banners.map(renderBanner)) : null
+  const settingsProblem = live && problem?.kind === 'settings' ? renderBanner({ key: 'problem', detail: problem.raw }) : null
+  const canOpen = live || problemLine !== null
 
+  const isHolding = (ref: number) => !!sessionId && pendingHolds.has(`${sessionId}:${ref}`)
   const results = !live ? null : (shortened.length === 0 && kept.length === 0)
     ? h('div', { className: 'tameru-line' }, state!.gauge ? t.empty[emptyReasonKey(state!.chat?.lastSkip, state!.gauge.tokens < state!.gauge.startsAt)] : t.gaugeReason(state!.gaugeUnavailable))
     : h(Fragment, null,
         shortened.length > 0 ? h('div', { className: 'tameru-cap' }, h('span', null), h('span', { className: 'cell' }, t.characters), h('span', { className: 'spacer' })) : null,
-        [...shortened].reverse().map(item => h(Row, { key: item.ref, item, t, act, open: () => setViewing(item.ref) })),
+        [...shortened].reverse().map(item => h(Row, { key: item.ref, item, t, act, busy: isHolding(item.ref), open: () => setViewing(item.ref) })),
         kept.length > 0 ? h('div', { className: 'tameru-divider' }, t.keptDivider(kept.length)) : null,
-        [...kept].reverse().map(item => h(Row, { key: item.ref, item, t, act, open: () => setViewing(item.ref) })))
+        [...kept].reverse().map(item => h(Row, { key: item.ref, item, t, act, busy: isHolding(item.ref), open: () => setViewing(item.ref) })))
 
   const onCardKey = (e: any) => {
-    if (e.key === 'Escape') { setTimeout(() => (document.getElementById(`tameru-launch-${tab}`) ?? document.getElementById('tameru-strength'))?.focus(), 0); return }
+    if (e.key === 'Escape' && !isComposingKey(e)) { setTimeout(() => (document.getElementById(`tameru-launch-${tab}`) ?? document.getElementById('tameru-strength') ?? document.getElementById('tameru-phrase'))?.focus(), 0); return }
     if (e.key !== 'Tab') return
     const items = focusables(cardRef.current)
     const edge = e.shiftKey ? items[0] : items[items.length - 1]
@@ -567,7 +629,7 @@ function Bar(props: Json) {
   const card = open && anchored ? createPortal(
     h('div', { ref: cardRef, id: 'tameru-card', className: 'tameru-card', role: 'dialog', 'aria-modal': 'false', 'aria-label': t.card, onKeyDown: onCardKey,
       style: { left: anchored.left, bottom: anchored.bottom, width: anchored.width, height: Math.min(CARD_HEIGHT, anchored.maxHeight || CARD_HEIGHT) } },
-      viewed ? h(Viewer, { item: viewed, sessionId: sessionId!, t, act, notice, problem: problemLine, onBack: () => setViewing(null), onClose: close })
+      viewed ? h(Viewer, { item: viewed, sessionId: sessionId!, t, act, busy: isHolding(viewed.ref), notice, problem: problemLine, onBack: () => setViewing(null), onClose: close })
         : h(Fragment, null,
             h('div', { className: 'tameru-head' },
               h('div', { className: 'tameru-tabs', role: 'tablist', 'aria-label': t.tabsLabel },
@@ -586,11 +648,11 @@ function Bar(props: Json) {
               h('span', { className: 'tameru-grow' }),
               h(IconButton, { icon: 'close', label: t.close, onClick: () => goBack(`tameru-launch-${tab}`) })),
             h('div', { className: 'tameru-body', role: 'tabpanel', id: 'tameru-tabpanel', 'aria-labelledby': `tameru-tab-${tab}` },
-              !state ? h('div', { className: 'tameru-line' }, failed ? t.unreachable : t.loading) : h(Fragment, null,
+              !state ? (problemLine ?? h('div', { className: 'tameru-line' }, t.loading)) : h(Fragment, null,
                 problemLine,
                 tab === 'settings'
                   ? (live && state!.effective ? h(Settings, { state, t, send }) : null)
-                  : tab === 'pins' && live ? h(Pins, { state, sessionId: sessionId!, refresh: () => void load(undefined, true), t, onProblem: raw => setProblem({ kind: 'pins', raw }) })
+                  : tab === 'pins' && live ? h(Pins, { state, sessionId: sessionId!, refresh: () => load(undefined, true), t, onProblem: raw => setProblem({ kind: 'pins', raw }) })
                     : h(Fragment, null, notice ? h('div', { className: 'tameru-line', role: 'status' }, notice) : null, results,
                         live && state!.effective ? h('div', { className: 'tameru-line tameru-effective' }, t.effectiveLine(state!.effective)) : null))))),
     document.body) : null
@@ -605,7 +667,9 @@ function Bar(props: Json) {
       h('div', { className: 'tameru-id' },
         h('span', { className: `tameru-star ${status.tone}`, 'aria-hidden': true }, h(Drawn, { name: 'star' })),
         h(Tip, { label: t.nameTip(state?.version ?? '') }, h('span', { className: 'tameru-name' }, t.name, h('small', { lang: 'ja' }, t.kana))),
-        phrase ? h('button', { type: 'button', className: 'tameru-phrase', onClick: () => (live ? launch('results') : undefined), title: phrase }, h('span', { 'aria-live': 'polite' }, phrase)) : h('span', { className: 'tameru-phrase' })),
+        phrase && canOpen
+          ? h('button', { type: 'button', id: 'tameru-phrase', className: 'tameru-phrase', 'aria-expanded': open, 'aria-controls': open ? 'tameru-card' : undefined, onClick: () => launch('results'), title: phrase }, h('span', { 'aria-live': 'polite' }, phrase))
+          : h('span', { className: 'tameru-phrase', title: phrase || undefined }, phrase ? h('span', { 'aria-live': 'polite' }, phrase) : null)),
       fullParts ? h(Tip, { label: t.gaugeTitle(gauge!.percent, gauge!.starts, gauge!.compacts) },
         h('span', { className: 'tameru-gauge' }, h(Ring, { percent: gauge!.percent, ...(gauge!.starts !== undefined ? { starts: gauge!.starts } : {}) }),
           h('span', { className: 'tameru-figure' }, fullParts.before ? h('small', { className: 'tameru-word' }, `${fullParts.before} `) : null, h('b', null, fullParts.figure), fullParts.after ? h('small', { className: 'tameru-word' }, ` ${fullParts.after}`) : null))) : null,
@@ -613,7 +677,7 @@ function Bar(props: Json) {
         h('span', { className: 'tameru-sep', 'aria-hidden': true }),
         h('div', { className: 'tameru-controls' },
           beta ? h(Tip, { label: t.betaTip }, h('span', { className: 'tameru-beta' }, t.beta)) : null,
-          strength !== null ? h(StrengthMenu, { current: strength, t, onPick: pick, state, send, problem: problem?.kind === 'settings' ? problemLine : null }) : null,
+          strength !== null ? h(StrengthMenu, { current: strength, t, onPick: pick, state, send, problem: settingsProblem }) : null,
           h('button', { type: 'button', id: 'tameru-launch-results', className: `tameru-launch${open && tab === 'results' ? ' on' : ''}`, 'aria-expanded': open && tab === 'results', 'aria-controls': open ? 'tameru-card' : undefined, 'aria-label': `${t.tabShortened}, ${shortened.length}`, onKeyDown: launcherKey('results'), onClick: () => launch('results') },
             h(Icon, { name: 'list' }), String(shortened.length)),
           h('button', { type: 'button', id: 'tameru-launch-pins', className: `tameru-launch${open && tab === 'pins' ? ' on' : ''}`, 'aria-expanded': open && tab === 'pins', 'aria-controls': open ? 'tameru-card' : undefined, 'aria-label': `${t.tabPins}, ${pinCount}`, onKeyDown: launcherKey('pins'), onClick: () => launch('pins') },
