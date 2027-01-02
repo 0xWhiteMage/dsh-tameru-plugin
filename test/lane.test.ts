@@ -36,6 +36,14 @@ test('every admitted Harness version is named in the user-facing compatibility d
   }
 })
 
+test('both READMEs describe the v0.1.0 release as a published prerelease', () => {
+  const en = readFileSync(join(root, 'README.md'), 'utf8')
+  const zh = readFileSync(join(root, 'README.zh.md'), 'utf8')
+  assert.ok(en.includes('published as a GitHub prerelease'))
+  assert.ok(zh.includes('预发布'), 'the Chinese README names the published prerelease')
+  assert.ok(!zh.includes('草稿评估版本'), 'the Chinese README does not call the published release a draft')
+})
+
 test('the pinned Harness tarball is pinned by sha256, not just by name', () => {
   // The release asset can be re-uploaded in place; DSH_PIN.sha256 names the exact bytes CI accepts.
   const pin = readFileSync(join(root, 'DSH_PIN'), 'utf8').trim()
