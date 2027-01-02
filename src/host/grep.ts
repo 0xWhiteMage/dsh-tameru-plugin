@@ -22,13 +22,13 @@ const VARIABLE_BRACE_LIMIT = 6
 const ALTERNATION_CHOICE_LIMIT = 1024
 
 /**
- * True for a regular expression the search will not run: one that can backtrack catastrophically (a back-reference, a look-around,
- * a repeated group that holds a repeat or an alternation), that has more than two unbounded repeats, that has more than three
- * optional parts (`a?a?a?a?b` partitions a run of `a`s polynomially in the line's length), that multiplies enough independent
- * alternation groups together (`(x|)(x|)…` partitions one line exponentially), or that adds another variable-width slot between
- * two unbounded repeats (`a*a{0,10}a*b` measured seconds on one full scan line). The deadline cannot interrupt one `test`. The
- * pattern comes from the model and the search runs inside the Harness, so the check is conservative; a refused pattern can be
- * written as a literal.
+ * True for a regular expression the search will not run: one that can backtrack catastrophically (a back-reference, a
+ * look-around, a repeated group that holds a repeat other than a fixed count on one atom, or an alternation), that has more than
+ * two unbounded repeats, that has more than three optional parts (`a?a?a?a?b` partitions a run of `a`s polynomially in the line's
+ * length), that multiplies enough independent alternation groups together (`(x|)(x|)…` partitions one line exponentially), or
+ * that adds another variable-width slot between two unbounded repeats (`a*a{0,10}a*b` measured seconds on one full scan line).
+ * The deadline cannot interrupt one `test`. The pattern comes from the model and the search runs inside the Harness, so the check
+ * is conservative; a refused pattern can be written as a literal.
  */
 /** True when `pattern[at]` is escaped — an odd run of backslashes in front of it. */
 function escaped(pattern: string, at: number): boolean {
@@ -40,6 +40,11 @@ function escaped(pattern: string, at: number): boolean {
 /** True when `pattern[at]` is an unescaped `(`. */
 function opensGroup(pattern: string, at: number): boolean {
   return pattern[at] === '(' && !escaped(pattern, at)
+}
+
+/** True when `pattern[at]` is an unescaped `)`. */
+function closesGroup(pattern: string, at: number): boolean {
+  return pattern[at] === ')' && !escaped(pattern, at)
 }
 
 /** A brace quantifier that can match a group more than once: `{n,m}` repeats when `m` is open or `> 1`, `{n}` when `n > 1`. `{0,1}` and `{1}` are single-use, like `?`. */
@@ -110,9 +115,11 @@ export function riskyPattern(pattern: string): boolean {
     } else if (ch === '{') {
       const brace = BRACE_QUANTIFIER.exec(pattern.slice(i))
       if (brace) {
-        cur.repeated = true
         const min = Number(brace[1])
         const max = brace[2] === undefined ? min : brace[2] === '' ? Number.POSITIVE_INFINITY : Number(brace[2])
+        // A fixed count on one atom (`\d{2}`) has a single way to match, so repeating its group stays unambiguous. A fixed count on a
+        // group still counts: nested counted groups make every step of an outer repeat slow enough to outlast the deadline.
+        if (max !== min || closesGroup(pattern, i - 1)) cur.repeated = true
         if (min === 0 && max === 1) optionals++
         else if (max - min > VARIABLE_BRACE_WIDTH) unbounded++
         else if (max !== min) variableBraces++
