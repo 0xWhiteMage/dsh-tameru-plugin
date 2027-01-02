@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinChars, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
+import { resolveEffective } from '../src/host/settings.ts'
 
 const state = (extra: Record<string, unknown> = {}) => ({
   live: true,
@@ -146,5 +147,38 @@ test('a channel switch writes every displayed strength setting, while other edit
   const stable = { shorten: true, channel: 'stable', policy: 'every-step', gate: 0.7 }
   assert.deepEqual(settingsPatch(stable, { ...stable, channel: 'beta' }), { shorten: true, channel: 'beta', policy: 'every-step', minConfidence: 0.7 }, 'the applied beta configuration is the one the controls displayed')
   assert.deepEqual(settingsPatch(stable, { ...stable, gate: 0.62 }), { minConfidence: 0.62 })
+  assert.deepEqual(settingsPatch(stable, { ...stable, shorten: false }), { shorten: false })
   assert.deepEqual(settingsPatch(stable, stable), {})
+})
+
+test('a beta policy switch includes the displayed confidence gate so unset defaults do not shift it silently', () => {
+  for (const nextPolicy of ['hybrid', 'every-step', 'plan'] as const) {
+    const stored = { channel: 'beta' as const }
+    const before = resolveEffective(stored)
+    assert.equal(before.policy, 'at-trigger')
+    assert.equal(before.minConfidence, 0)
+    const base = { shorten: before.shorten, channel: before.channel, policy: before.policy, gate: before.minConfidence }
+    const patch = settingsPatch(base, { ...base, policy: nextPolicy })
+    assert.deepEqual(patch, { policy: nextPolicy, minConfidence: 0 })
+    const after = resolveEffective({ ...stored, ...patch })
+    assert.equal(after.policy, nextPolicy)
+    assert.equal(after.minConfidence, 0, `switching at-trigger -> ${nextPolicy} keeps displayed gate 0`)
+  }
+
+  for (const startPolicy of ['hybrid', 'every-step', 'plan'] as const) {
+    const stored = { channel: 'beta' as const, policy: startPolicy }
+    const before = resolveEffective(stored)
+    assert.equal(before.minConfidence, 0.7)
+    const base = { shorten: before.shorten, channel: before.channel, policy: before.policy, gate: before.minConfidence }
+    const patch = settingsPatch(base, { ...base, policy: 'at-trigger' })
+    assert.deepEqual(patch, { policy: 'at-trigger', minConfidence: 0.7 })
+    const after = resolveEffective({ ...stored, ...patch })
+    assert.equal(after.policy, 'at-trigger')
+    assert.equal(after.minConfidence, 0.7, `switching ${startPolicy} -> at-trigger keeps displayed gate 0.7`)
+  }
+
+  const beta = { shorten: true, channel: 'beta', policy: 'at-trigger', gate: 0 }
+  assert.deepEqual(settingsPatch(beta, { ...beta, policy: 'hybrid', gate: 0.55 }), { policy: 'hybrid', minConfidence: 0.55 })
+  assert.deepEqual(settingsPatch(beta, { ...beta, shorten: false }), { shorten: false }, 'shorten-only edit stays sparse')
+  assert.deepEqual(settingsPatch(beta, { ...beta, gate: 0.42 }), { minConfidence: 0.42 }, 'gate-only edit stays sparse')
 })

@@ -52,12 +52,15 @@ export function strengthPatch(id: StrengthId): Json {
 
 export type StrengthSettings = { shorten: boolean; channel: string; policy: string; gate: number }
 
-/** A channel switch rewrites every displayed control: beta/stable supply different defaults for unset policy and gate, so a sparse patch would not apply the configuration the user saw. Otherwise write only the control that changed. */
+/** A channel switch rewrites every displayed control: beta/stable supply different defaults for unset policy and gate, so a sparse patch would not apply the configuration the user saw. A policy switch also writes `minConfidence` because beta `at-trigger` defaults an unset gate to 0 while other policies default to 0.7. Otherwise write only the control that changed. */
 export function settingsPatch(base: StrengthSettings, next: StrengthSettings): Json {
   if (next.channel !== base.channel) return { shorten: next.shorten, channel: next.channel, policy: next.policy, minConfidence: next.gate }
   const patch: Json = {}
   if (next.shorten !== base.shorten) patch.shorten = next.shorten
-  if (next.policy !== base.policy) patch.policy = next.policy
+  if (next.policy !== base.policy) {
+    patch.policy = next.policy
+    patch.minConfidence = next.gate
+  }
   if (Math.abs(next.gate - base.gate) > 1e-9) patch.minConfidence = next.gate
   return patch
 }
