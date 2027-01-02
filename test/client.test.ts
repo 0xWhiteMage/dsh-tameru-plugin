@@ -399,3 +399,44 @@ test('the dock uses the document locale and keeps the pins warning visible even 
   assert.equal(typeof input.props.onChange, 'function')
   assert.equal(input.props['aria-label'], '一条 AI 必须始终看到的规则…')
 })
+
+test('effectiveLine qualifies every-step activation as a fraction of the Harness trigger in both languages so card and bar do not contradict', () => {
+  const everyStep = { channel: 'stable', policy: 'every-step', minConfidence: 0.7, activation: 0.75, engineVersion: '1.10.0' }
+  const atTrigger = { channel: 'beta', policy: 'at-trigger', minConfidence: 0, activation: 1, engineVersion: '1.10.0' }
+  const english = build('en')
+  const chinese = build('zh')
+
+  assert.equal(
+    english.effectiveLine(everyStep),
+    "Stable channel · policy every-step · confidence gate 0.70 · starts at 75% of the Harness's trigger · engine 1.10.0",
+  )
+  assert.equal(
+    chinese.effectiveLine(everyStep),
+    '稳定版通道 · 策略 every-step · 置信门槛 0.70 · 从 Harness 触发点的 75% 开始 · 引擎 1.10.0',
+  )
+  // Negative cases: trigger policies do not show a percentage of the trigger
+  assert.equal(
+    english.effectiveLine(atTrigger),
+    'Beta channel · policy at-trigger · confidence gate 0.00 · at the Harness trigger · engine 1.10.0',
+  )
+  assert.equal(
+    chinese.effectiveLine(atTrigger),
+    '测试版通道 · 策略 at-trigger · 置信门槛 0.00 · 在 Harness 触发点 · 引擎 1.10.0',
+  )
+
+  // End-to-end render with a 200K window: bar shows 47% of context, card clarifies 75% of the Harness's trigger
+  const state200k = {
+    ...liveState,
+    items: [],
+    gauge: { tokens: 20_000, contextWindow: 200_000, stockTrigger: 125_333, startsAt: 94_000 },
+  }
+  const enBar = renderBar({ primitives: {}, state: state200k, openTab: 'results' })
+  assert.match(textOf(enBar), /Idle until 47% full/)
+  const [enEffective] = find(enBar, n => String(n.props?.className ?? '').includes('tameru-effective'))
+  assert.match(textOf(enEffective), /starts at 75% of the Harness's trigger/)
+
+  const zhBar = renderBar({ primitives: {}, state: state200k, lang: 'zh-CN', openTab: 'results' })
+  assert.match(textOf(zhBar), /上下文达 47% 前待命/)
+  const [zhEffective] = find(zhBar, n => String(n.props?.className ?? '').includes('tameru-effective'))
+  assert.match(textOf(zhEffective), /从 Harness 触发点的 75% 开始/)
+})
