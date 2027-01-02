@@ -228,6 +228,97 @@ test('a late AI-sees response cannot overwrite the selected Original view', {}, 
   assert.equal(shownText(renderViewer()), 'full original')
 })
 
+test('switching sides clears stale pages and Load more immediately and on failure', async t => {
+  const original = Promise.withResolvers<Response>()
+  let originalCalls = 0
+  const { actions, renderViewer } = await openViewer(t, request => {
+    if (request.payload.which === 'original') {
+      originalCalls++
+      return originalCalls === 1 ? original.promise : Promise.reject(new Error('offline'))
+    }
+    return page('shown-1 ', 8, 20)
+  })
+  await setImmediate()
+  assert.equal(shownText(renderViewer()), 'shown-1 ')
+  assert.ok(find(renderViewer(), withClass('tameru-more')))
+
+  // Clicking the already-selected side is a no-op
+  requireNode(renderViewer(), button('AI sees')).props.onClick()
+  assert.equal(shownText(renderViewer()), 'shown-1 ')
+  assert.equal(actions.length, 1)
+
+  // Switch to Original: stale AI-sees text and Load more disappear immediately while loading
+  requireNode(renderViewer(), button('Original')).props.onClick()
+  const whileLoading = renderViewer()
+  assert.equal(shownText(whileLoading), '…')
+  assert.equal(find(whileLoading, withClass('tameru-more')), undefined)
+
+  // When Original returns an error response, Load more stays absent so sides cannot be spliced
+  original.resolve(Response.json({ ok: false, error: 'Original unavailable' }))
+  await setImmediate()
+  const afterError = renderViewer()
+  assert.ok(requireNode(afterError, withClass('tameru-line problem')).children.includes('Original unavailable'))
+  assert.equal(find(afterError, withClass('tameru-more')), undefined)
+
+  // Switching back to AI sees clears the stale error and loads AI sees cleanly
+  requireNode(renderViewer(), button('AI sees')).props.onClick()
+  const backLoading = renderViewer()
+  assert.equal(find(backLoading, withClass('tameru-line problem')), undefined)
+  await setImmediate()
+  assert.equal(shownText(renderViewer()), 'shown-1 ')
+
+  // A network rejection on side switch also leaves no stale pages or Load more
+  requireNode(renderViewer(), button('Original')).props.onClick()
+  renderViewer()
+  await setImmediate()
+  const afterReject = renderViewer()
+  assert.ok(find(afterReject, withClass('tameru-line problem')))
+  assert.equal(find(afterReject, withClass('tameru-more')), undefined)
+})
+
+test('fast AI sees -> Original -> AI sees toggling ignores stale same-side overwrite and append responses', async t => {
+  const firstShown = Promise.withResolvers<Response>()
+  const firstLoadMore = Promise.withResolvers<Response>()
+  const original = Promise.withResolvers<Response>()
+  let shownZeroCalls = 0
+  const { renderViewer } = await openViewer(t, request => {
+    if (request.payload.which === 'original') return original.promise
+    if (request.payload.offset === 6) return firstLoadMore.promise
+    shownZeroCalls++
+    if (shownZeroCalls === 1) return firstShown.promise
+    if (shownZeroCalls === 2) return page('fresh ', 6, 12)
+    return page('reloaded ', 9, 15)
+  })
+
+  // Toggle AI sees -> Original -> AI sees while the first AI-sees request is still in flight
+  requireNode(renderViewer(), button('Original')).props.onClick()
+  renderViewer()
+  requireNode(renderViewer(), button('AI sees')).props.onClick()
+  renderViewer()
+  await setImmediate()
+  assert.equal(shownText(renderViewer()), 'fresh ')
+
+  // Late resolution of the first AI-sees request must not overwrite the newer AI-sees page
+  firstShown.resolve(page('stale shown', 11))
+  await setImmediate()
+  assert.equal(shownText(renderViewer()), 'fresh ')
+
+  // Start Load more on AI sees, then toggle Original -> AI sees before Load more resolves
+  requireNode(renderViewer(), withClass('tameru-more')).props.onClick()
+  requireNode(renderViewer(), button('Original')).props.onClick()
+  renderViewer()
+  requireNode(renderViewer(), button('AI sees')).props.onClick()
+  renderViewer()
+  await setImmediate()
+  assert.equal(shownText(renderViewer()), 'reloaded ')
+
+  // Late resolution of the stale Load more must not append onto the reloaded AI-sees page
+  firstLoadMore.resolve(page('stale-tail', 10))
+  await setImmediate()
+  assert.equal(shownText(renderViewer()), 'reloaded ')
+  assert.ok(find(renderViewer(), withClass('tameru-more')))
+})
+
 test('pin input ignores both IME Enter forms, then submits the finished line and can undo a removal', async t => {
   const { actions, render, mountView } = await dock(t, request => assert.fail(`unexpected ${request.endpoint}`))
   requireNode(render(), withId('tameru-launch-pins')).props.onClick()
