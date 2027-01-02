@@ -3,7 +3,7 @@
 // move. The rules are docs/PLUGIN-UI.md in the engine repository, shared with the Hermes plugin. Every class is `tameru-*`.
 import { createPortal } from 'react-dom'
 import { Component, useCallback, useEffect, useRef, useState } from 'react'
-import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab, type Json, type StrengthId, type TabId, pinChars } from './model.ts'
+import { gaugeOf, groupsOf, emptyReasonKey, isBeta, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, switchChannel, writeTab, type Json, type StrengthId, type TabId, pinChars } from './model.ts'
 import { copy, type Copy } from './text.ts'
 import { Drawn, Fragment, Icon, Ring, Tip, focusables, h, useAnchor, useDismiss } from './ui.ts'
 
@@ -323,6 +323,13 @@ function Settings({ state, t, send, compact = false }: { state: Json; t: Copy; s
   }, [baseKey, base.shorten, base.channel, base.policy, base.gate])
   const gate = Number(gateText)
   const valid = gateText.trim() !== '' && Number.isFinite(gate) && gate >= 0 && gate <= 1
+  const storedGate = typeof state.settings?.values?.minConfidence === 'number' ? state.settings.values.minConfidence : undefined
+  const pickChannel = (nextChannel: string) => {
+    const next = switchChannel({ shorten, channel, policy, gate: valid ? gate : Number.NaN }, nextChannel, base, storedGate)
+    setChannel(next.channel)
+    setPolicy(next.policy)
+    if (valid && Math.abs(next.gate - gate) > 1e-9) setGateText(String(next.gate))
+  }
   const patch = valid ? settingsPatch(base, { shorten, channel, policy, gate }) : {}
   const changed = Object.keys(patch).length > 0
   const finish = () => setBusy(false)
@@ -350,7 +357,7 @@ function Settings({ state, t, send, compact = false }: { state: Json; t: Copy; s
     compact ? null : h('div', { className: 'tameru-line' }, t.settings.intro),
     row(t.settings.shortening, t.settings.shorteningLine,
       h('input', { type: 'checkbox', checked: shorten, 'aria-label': t.settings.shortening, onChange: (e: any) => setShorten(!!e.target.checked) })),
-    row(t.settings.channel, t.settings.channelLine, choice(['stable', 'beta'], channel, setChannel, t.settings.channel)),
+    row(t.settings.channel, t.settings.channelLine, choice(['stable', 'beta'], channel, pickChannel, t.settings.channel)),
     row(t.settings.policy, t.settings.policyLine, choice(['every-step', 'at-trigger', 'hybrid', 'plan'], policy, setPolicy, t.settings.policy, true, value => channel === 'stable' && value !== 'every-step')),
     row(t.settings.gate, t.settings.gateLine,
       h('span', { className: 'tameru-gatepair' },
