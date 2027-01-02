@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinChars, pinsOf, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
+import { STRENGTHS, compactChars, emptyReasonKey, fill, gaugeOf, groupsOf, pinChars, pinsOf, problemBanners, readTab, settingsPatch, sizeCells, statusOf, strengthOf, strengthPatch, writeTab } from '../src/client/model.ts'
 
 const state = (extra: Record<string, unknown> = {}) => ({
   live: true,
@@ -147,4 +147,30 @@ test('a channel switch writes every displayed strength setting, while other edit
   assert.deepEqual(settingsPatch(stable, { ...stable, channel: 'beta' }), { shorten: true, channel: 'beta', policy: 'every-step', minConfidence: 0.7 }, 'the applied beta configuration is the one the controls displayed')
   assert.deepEqual(settingsPatch(stable, { ...stable, gate: 0.62 }), { minConfidence: 0.62 })
   assert.deepEqual(settingsPatch(stable, stable), {})
+})
+
+test('problem banners show action or host errors alongside missing-Python or resting-engine notices', () => {
+  const missingPython = state({ python: null })
+  const disabledEngine = state({ engine: { state: 'disabled' } })
+  assert.deepEqual(problemBanners(statusOf(null, false, false), null, null), [])
+  assert.deepEqual(problemBanners(statusOf(null, true, false), null, null), [{ key: 'notConnected' }])
+  assert.deepEqual(problemBanners(statusOf({ live: false }, false, true), { live: false, failure: 'ignored' }, { kind: 'pins', raw: 'ignored' }), [])
+  assert.deepEqual(problemBanners(statusOf(missingPython, false, false), missingPython, null), [{ key: 'notRunning' }])
+  assert.deepEqual(
+    problemBanners(statusOf(missingPython, false, true), missingPython, { kind: 'settings', raw: 'invalid python path' }),
+    [{ key: 'problem', detail: 'invalid python path' }, { key: 'notRunning' }],
+  )
+  assert.deepEqual(
+    problemBanners(statusOf(disabledEngine, false, true), disabledEngine, { kind: 'pins', raw: 'disk full' }),
+    [{ key: 'problem', detail: 'disk full' }, { key: 'notRunningRetrying' }],
+  )
+  assert.deepEqual(
+    problemBanners(statusOf(missingPython, false, false), state({ python: null, failure: 'ref 4 gone' }), null),
+    [{ key: 'problem', detail: 'ref 4 gone' }, { key: 'notRunning' }],
+  )
+  assert.deepEqual(
+    problemBanners(statusOf(state(), false, true), state({ failure: 'older' }), { kind: 'hold', raw: 'newer' }),
+    [{ key: 'problem', detail: 'newer' }],
+  )
+  assert.deepEqual(problemBanners(statusOf(state({ failure: '' }), false, false), state({ failure: '' }), null), [])
 })

@@ -126,11 +126,19 @@ function fakeGlobal(cleanups: Cleanup, name: string, value: unknown) {
   })
 }
 
-async function dock(t: TestContext, respond: (request: RequestBody) => Response | Promise<Response>) {
+function textOf(child: Child): string {
+  if (typeof child === 'string' || typeof child === 'number') return String(child)
+  if (Array.isArray(child)) return child.map(textOf).join('')
+  if (child && typeof child === 'object') return textOf(child.children)
+  return ''
+}
+
+async function dock(t: TestContext, respond: (request: RequestBody) => Response | Promise<Response>, options: { state?: Record<string, unknown>; interceptPins?: boolean } = {}) {
   const cleanups: Cleanup = []
   t.after(() => { for (const cleanup of cleanups.reverse()) cleanup() })
   const actions: RequestBody[] = []
   let pins = ['Keep the build log']
+  const interceptPins = options.interceptPins ?? true
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
   fakeGlobal(cleanups, 'document', {
     documentElement: { lang: 'en' }, body: {}, hidden: false,
@@ -142,15 +150,17 @@ async function dock(t: TestContext, respond: (request: RequestBody) => Response 
     const request = JSON.parse(String(init.body)) as RequestBody
     if (request.endpoint === 'state') return Response.json({
       ok: true, live: true, python: '/python', engine: { state: 'idle' }, settings: { values: { shorten: true, minConfidence: 0.7 } },
+      effective: { channel: 'stable', policy: 'every-step', shorten: true, minConfidence: 0.7, activation: 0.75 },
       pins, limits: { pins: 5, pinChars: 300 },
       items: [{ ref: 7, tool: 'bash', label: 'npm test', state: 'shortened', onSurface: true, originalChars: 2000, shownChars: 200 }],
+      ...options.state,
     })
     actions.push(request)
-    if (request.endpoint === 'pin') {
+    if (interceptPins && request.endpoint === 'pin') {
       pins = [...pins, String(request.payload.text)]
       return Response.json({ ok: true })
     }
-    if (request.endpoint === 'unpin') {
+    if (interceptPins && request.endpoint === 'unpin') {
       pins = pins.filter((_, index) => index + 1 !== request.payload.position)
       return Response.json({ ok: true })
     }
@@ -257,4 +267,55 @@ test('pin input ignores both IME Enter forms, then submits the finished line and
     { endpoint: 'unpin', payload: { sessionId: 'chat', position: 1 } },
     { endpoint: 'restore-pin', payload: { sessionId: 'chat', text: 'Keep the build log', position: 1 } },
   ])
+})
+
+test('settings save errors stay visible inside the card and strength popover when Python is missing', async t => {
+  const { render, mountView } = await dock(t, request => {
+    assert.equal(request.endpoint, 'settings')
+    return Response.json({ ok: false, error: 'invalid python path' })
+  }, { state: { python: null } })
+  requireNode(render(), withId('tameru-launch-results')).props.onClick()
+  render()
+  requireNode(render(), withId('tameru-tab-settings')).props.onClick()
+  const settings = requireNode(requireNode(render(), withId('tameru-card')), node => typeof node.props.send === 'function')
+  const renderSettings = mountView(settings)
+  requireNode(renderSettings(), button('Reset overrides')).props.onClick()
+  await setImmediate()
+  const card = requireNode(render(), withId('tameru-card'))
+  const cardText = textOf(card)
+  assert.match(cardText, /That change did not apply\./)
+  assert.match(cardText, /Details: invalid python path/)
+  assert.match(cardText, /Python 3\.10 or newer was not found/)
+  const menu = requireNode(render(), node => typeof node.props.onPick === 'function')
+  assert.match(textOf(menu.props.problem), /Details: invalid python path/)
+  assert.doesNotMatch(textOf(menu.props.problem), /Python 3\.10 or newer was not found/)
+})
+
+test('pin and hold action errors stay visible when the engine is disabled and retrying', async t => {
+  const { render, mountView } = await dock(t, request => {
+    if (request.endpoint === 'pin') return Response.json({ ok: false, error: 'cannot save pins' })
+    if (request.endpoint === 'hold') return Response.json({ ok: false, error: 'reference 7 was summarised away' })
+    assert.fail(`unexpected ${request.endpoint}`)
+  }, { state: { engine: { state: 'disabled' } }, interceptPins: false })
+  requireNode(render(), withId('tameru-launch-pins')).props.onClick()
+  render()
+  const pins = requireNode(render(), node => typeof node.props.refresh === 'function')
+  const renderPins = mountView(pins)
+  requireNode(renderPins(), withId('tameru-pin-input')).props.onChange({ target: { value: 'Keep tests' } })
+  requireNode(renderPins(), withId('tameru-pin-input')).props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  await setImmediate()
+  const pinsCardText = textOf(requireNode(render(), withId('tameru-card')))
+  assert.match(pinsCardText, /Details: cannot save pins/)
+  assert.match(pinsCardText, /The engine failed several times/)
+
+  requireNode(render(), withId('tameru-tab-results')).props.onClick()
+  const row = requireNode(render(), node => typeof node.type === 'function' && typeof node.props.open === 'function')
+  const renderRow = mountView(row)
+  const keepButton = requireNode(renderRow(), node => typeof node.type === 'function' && typeof node.props.act === 'function')
+  const renderKeep = mountView(keepButton)
+  requireNode(renderKeep(), withClass('tameru-keep')).props.onClick()
+  await setImmediate()
+  const resultsCardText = textOf(requireNode(render(), withId('tameru-card')))
+  assert.match(resultsCardText, /Details: reference 7 was summarised away/)
+  assert.match(resultsCardText, /The engine failed several times/)
 })
